@@ -17,6 +17,7 @@ const MIME_TYPES: Record<string, string> = {
   '.css': 'text/css; charset=utf-8',
   '.glb': 'model/gltf-binary',
   '.gltf': 'model/gltf+json',
+  '.gif': 'image/gif',
   '.hdr': 'application/octet-stream',
   '.html': 'text/html; charset=utf-8',
   '.ico': 'image/x-icon',
@@ -397,6 +398,19 @@ export async function createLibraryServer(options: {
         'application/json; charset=utf-8',
         'private, no-cache',
       );
+      return;
+    }
+    const epubMediaMatch = /^\/api\/books\/([^/]+)\/media\/([^/]+)$/u.exec(url.pathname);
+    if (epubMediaMatch !== null) {
+      if (method !== 'GET' && method !== 'HEAD') return sendMethodNotAllowed(response, ['GET', 'HEAD']);
+      const version = url.searchParams.get('version');
+      const mediaPath = library.epubMediaResource(
+        epubMediaMatch[1],
+        decodeURIComponent(epubMediaMatch[2]),
+        version === null ? undefined : version,
+      );
+      const contentType = MIME_TYPES[extname(mediaPath).toLowerCase()] ?? 'application/octet-stream';
+      await serveFile(request, response, mediaPath, contentType, 'private, max-age=86400');
       return;
     }
     const coverMatch = /^\/api\/books\/([^/]+)\/cover$/u.exec(url.pathname);

@@ -502,6 +502,11 @@ function buildStoredZip(files: Array<{ name: string; content: string | Buffer }>
   return Buffer.concat([...localParts, centralDir, eocd]);
 }
 
+const TINY_PNG = Buffer.from(
+  'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=',
+  'base64',
+);
+
 function makeSampleEpub(unsafePath = false): Buffer {
   return buildStoredZip([
     { name: 'mimetype', content: 'application/epub+zip' },
@@ -521,13 +526,15 @@ function makeSampleEpub(unsafePath = false): Buffer {
           <manifest>
             <item id="ch1" href="ch1.xhtml" media-type="application/xhtml+xml"/>
             <item id="ch2" href="ch2.xhtml" media-type="application/xhtml+xml"/>
+            <item id="img1" href="images/star-chart.png" media-type="image/png"/>
           </manifest>
           <spine><itemref idref="ch1"/><itemref idref="ch2"/></spine>
         </package>`,
     },
+    { name: 'OEBPS/images/star-chart.png', content: TINY_PNG },
     {
       name: unsafePath ? '../evil.xhtml' : 'OEBPS/ch1.xhtml',
-      content: '<html><body><h1>第一章 启航</h1><p>跃迁引擎在静默星海点亮。</p><script>alert(1)</script></body></html>',
+      content: '<html><body><h1>第一章 启航</h1><p>跃迁引擎在静默星海点亮。</p><figure><img src="images/star-chart.png" alt="星图示意" onerror="alert(1)"/><figcaption>第一航区星图</figcaption></figure><img src="https://evil.example/track.png"/><table><thead><tr><th>航段</th><th colspan="2">坐标</th></tr></thead><tbody><tr><td>Alpha</td><td>12.4</td><td>88.1</td></tr></tbody></table><script>alert(1)</script></body></html>',
     },
     {
       name: 'OEBPS/ch2.xhtml',
@@ -536,7 +543,7 @@ function makeSampleEpub(unsafePath = false): Buffer {
   ]);
 }
 
-test('EPUB ingestion extracts sanitized chapters, enters FTS5 search, and rejects Zip Slip', async () => {
+test('EPUB ingestion extracts sanitized chapters, embedded images, tables, FTS5 index, and rejects Zip Slip', async () => {
   await isolated(async app => {
     const validJob = await upload(app, 'voyage.epub', makeSampleEpub(false));
     assert.equal(validJob.status, 'ready', validJob.error ?? '');
@@ -552,6 +559,18 @@ test('EPUB ingestion extracts sanitized chapters, enters FTS5 search, and reject
     assert.equal(epub.chapters.length, 2);
     assert.equal(epub.chapters[0].title, '第一章 启航');
     assert.ok(!epub.chapters[0].html.includes('<script>'));
+    assert.ok(!epub.chapters[0].html.includes('onerror'));
+    assert.ok(!epub.chapters[0].html.includes('evil.example'));
+    assert.match(epub.chapters[0].html, /<img data-epub-asset="img-0001\.png" alt="星图示意" loading="lazy" \/>/u);
+    assert.match(epub.chapters[0].html, /<table><thead><tr><th>航段<\/th><th colspan="2">坐标<\/th><\/tr><\/thead>/u);
+
+    const mediaResp = await fetch(`${app.base}/api/books/${book.id}/media/img-0001.png?version=${book.versionId}`);
+    assert.equal(mediaResp.status, 200);
+    assert.equal(mediaResp.headers.get('content-type'), 'image/png');
+    assert.deepEqual(Buffer.from(await mediaResp.arrayBuffer()), TINY_PNG);
+
+    const invalidMediaResp = await fetch(`${app.base}/api/books/${book.id}/media/..%2Fepub.json`);
+    assert.equal(invalidMediaResp.status, 400);
 
     await json<LibraryBook>(app, `/api/books/${book.id}`, 'PATCH', { published: true });
     const fts = await json<{ hits: Array<{ bookId: string; page: number }> }>(

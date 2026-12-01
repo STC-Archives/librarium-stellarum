@@ -397,7 +397,13 @@ export function createEpubReader({ onClose }: { onClose: () => void }) {
     const clamped = Math.max(1, Math.min(content.chapters.length, index));
     chapterIndex = clamped;
     const chapter = content.chapters[clamped - 1];
-    contentEl.innerHTML = `<header class="epub-chapter-head"><h1>${chapter.title}</h1></header>${chapter.html}`;
+    const mediaPrefix = `/api/books/${encodeURIComponent(currentBook.id)}/media/`;
+    const mediaSuffix = `?version=${encodeURIComponent(currentBook.versionId)}`;
+    const hydratedHtml = chapter.html.replace(
+      /\bdata-epub-asset="(img-\d{4}\.(?:png|jpg|gif|webp))"/gu,
+      (_, assetName: string) => `src="${mediaPrefix}${assetName}${mediaSuffix}"`,
+    );
+    contentEl.innerHTML = `<header class="epub-chapter-head"><h1>${chapter.title}</h1></header>${hydratedHtml}`;
     contentEl.scrollTop = 0;
     progressEl.textContent = `第 ${clamped} / ${content.chapters.length} 章 · ${chapter.title}`;
     prevBtn.disabled = clamped <= 1;

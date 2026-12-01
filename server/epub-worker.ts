@@ -22,8 +22,14 @@ export type EpubContentDocument = {
   chapters: Array<{ index: number; title: string; html: string }>;
 };
 
+export type EpubMediaAsset = {
+  assetName: string;
+  bytes: Buffer;
+};
+
 export type EpubProcessingResult = PdfProcessingResult & {
   epubJson: string;
+  media: EpubMediaAsset[];
 };
 
 type ZipEntry = {
@@ -143,7 +149,37 @@ function parseAttributes(tagText: string): Record<string, string> {
   return attrs;
 }
 
-function sanitizeChapterHtml(rawHtml: string): { title: string; html: string; text: string } {
+const MAX_MEDIA_BYTES_PER_IMAGE = 8 * 1024 * 1024;
+const MAX_MEDIA_TOTAL_BYTES = 48 * 1024 * 1024;
+const ALLOWED_EPUB_TAGS: Record<string, true> = {
+  p: true, h1: true, h2: true, h3: true, h4: true, blockquote: true,
+  ul: true, ol: true, li: true, em: true, strong: true, b: true, i: true,
+  br: true, hr: true, pre: true, code: true, section: true, article: true,
+  div: true, figure: true, figcaption: true, table: true, thead: true,
+  tbody: true, tr: true, th: true, td: true, caption: true, img: true,
+};
+
+function detectRasterExt(bytes: Buffer): '.png' | '.jpg' | '.gif' | '.webp' | null {
+  if (bytes.length >= 8 && bytes[0] === 0x89 && bytes[1] === 0x50 && bytes[2] === 0x4e && bytes[3] === 0x47) return '.png';
+  if (bytes.length >= 3 && bytes[0] === 0xff && bytes[1] === 0xd8 && bytes[2] === 0xff) return '.jpg';
+  if (bytes.length >= 6 && bytes.subarray(0, 6).toString('ascii').startsWith('GIF8')) return '.gif';
+  if (bytes.length >= 12 && bytes.subarray(0, 4).toString('ascii') === 'RIFF' && bytes.subarray(8, 12).toString('ascii') === 'WEBP') return '.webp';
+  return null;
+}
+
+function escapeAttr(value: string): string {
+  return value
+    .replaceAll('&', '&amp;')
+    .replaceAll('"', '&quot;')
+    .replaceAll('<', '&lt;')
+    .replaceAll('>', '&gt;');
+}
+
+function sanitizeChapterHtml(
+  rawHtml: string,
+  chapterPath: string,
+  resolveImageAsset: (chapterPath: string, rawSrc: string) => string | null,
+): { title: string; html: string; text: string } {
   const title = firstTagText(rawHtml, 'h1') || firstTagText(rawHtml, 'h2') || firstTagText(rawHtml, 'title');
   const bodyMatch = /<body\b[^>]*>([\s\S]*?)<\/body>/iu.exec(rawHtml);
   let body = bodyMatch ? bodyMatch[1] : rawHtml;
@@ -151,25 +187,50 @@ function sanitizeChapterHtml(rawHtml: string): { title: string; html: string; te
   // Strip executable, embedded, or external-fetch tags before converting to safe reader HTML.
   body = body
     .replace(/<(script|style|iframe|object|embed|svg|math|form|input|button|link|meta)\b[\s\S]*?<\/\1>/giu, '')
-    .replace(/<(script|style|iframe|object|embed|link|meta|img|audio|video|source)\b[^>]*\/?>/giu, '')
-    .replace(/\son[a-z]+\s*=\s*(?:"[^"]*"|'[^']*'|[^\s>]+)/giu, '')
-    .replace(/\s(?:href|src)\s*=\s*(?:"[^"]*"|'[^']*')/giu, '');
+    .replace(/<(script|style|iframe|object|embed|link|meta|audio|video|source)\b[^>]*\/?>/giu, '')
+    .replace(/\son[a-z]+\s*=\s*(?:"[^"]*"|'[^']*'|[^\s>]+)/giu, '');
 
-  const allowedTags = new Set(['p', 'h1', 'h2', 'h3', 'h4', 'blockquote', 'ul', 'ol', 'li', 'em', 'strong', 'b', 'i', 'br', 'hr', 'pre', 'code', 'section', 'article', 'div']);
-  const safeHtml = body.replace(/<\/?([a-z0-9]+)\b[^>]*>/giu, (full, tagName: string) => {
+  const safeHtml = body.replace(/<\/?([a-z0-9]+)\b([^>]*)>/giu, (full, tagName: string) => {
     const lower = tagName.toLowerCase();
-    if (!allowedTags.has(lower)) return '';
-    if (full.startsWith('</')) return `</${lower}>`;
+    if (!ALLOWED_EPUB_TAGS[lower]) return '';
+    if (full.startsWith('</')) {
+      if (lower === 'br' || lower === 'hr' || lower === 'img') return '';
+      return `</${lower}>`;
+    }
     if (lower === 'br' || lower === 'hr') return `<${lower} />`;
+    if (lower === 'img') {
+      const attrs = parseAttributes(full);
+      const rawSrc = (attrs.src ?? '').trim();
+      if (!rawSrc || /^(?:https?:|data:|javascript:|blob:|\/\/)/iu.test(rawSrc)) return '';
+      const assetName = resolveImageAsset(chapterPath, rawSrc);
+      if (!assetName) return '';
+      const alt = escapeAttr((attrs.alt ?? '').slice(0, 200));
+      return `<img data-epub-asset="${assetName}" alt="${alt}" loading="lazy" />`;
+    }
+    if (lower === 'th' || lower === 'td') {
+      const attrs = parseAttributes(full);
+      const spanAttrs: string[] = [];
+      for (const spanKey of ['colspan', 'rowspan'] as const) {
+        const num = Number(attrs[spanKey]);
+        if (Number.isInteger(num) && num >= 2 && num <= 20) spanAttrs.push(`${spanKey}="${num}"`);
+      }
+      return spanAttrs.length ? `<${lower} ${spanAttrs.join(' ')}>` : `<${lower}>`;
+    }
     return `<${lower}>`;
   }).trim();
 
-  const plainText = decodeXmlEntities(safeHtml.replace(/<br\s*\/?>/giu, '\n').replace(/<\/(p|div|h[1-4]|li|blockquote)>/giu, '\n').replace(/<[^>]+>/gu, ''))
+  const plainText = decodeXmlEntities(
+    safeHtml
+      .replace(/<br\s*\/?>/giu, '\n')
+      .replace(/<\/(p|div|h[1-4]|li|blockquote|tr|figcaption|caption)>/giu, '\n')
+      .replace(/<\/(th|td)>/giu, '\t')
+      .replace(/<[^>]+>/gu, ''),
+  )
     .replace(/[ \t]+/gu, ' ')
     .replace(/\n{3,}/gu, '\n\n')
     .trim();
 
-  return { title, html: safeHtml || `<p>${plainText}</p>`, text: plainText };
+  return { title, html: safeHtml || (plainText ? `<p>${plainText}</p>` : ''), text: plainText };
 }
 
 async function generateCoverWebp(imageBytes: Buffer | null, title: string, author: string): Promise<Uint8Array> {
@@ -298,6 +359,41 @@ export async function processEpub(inputPath: string): Promise<EpubProcessingResu
 
   const chapters: Array<{ index: number; title: string; html: string }> = [];
   const pages: Array<{ page: number; text: string }> = [];
+  const media: EpubMediaAsset[] = [];
+  const mediaByZipPath = new Map<string, string>();
+  let totalMediaBytes = 0;
+  let mediaSeq = 0;
+
+  const resolveImageAsset = (chapterPath: string, rawSrc: string): string | null => {
+    let zipPath: string;
+    try {
+      zipPath = resolveRelativePath(chapterPath, rawSrc);
+    } catch {
+      return null;
+    }
+    const cached = mediaByZipPath.get(zipPath);
+    if (cached) return cached;
+    const imgEntry = entries.get(zipPath);
+    if (!imgEntry || imgEntry.uncompressedSize > MAX_MEDIA_BYTES_PER_IMAGE) return null;
+    let imgBytes: Buffer;
+    try {
+      imgBytes = readZipEntry(buffer, imgEntry);
+    } catch {
+      return null;
+    }
+    if (imgBytes.byteLength > MAX_MEDIA_BYTES_PER_IMAGE || totalMediaBytes + imgBytes.byteLength > MAX_MEDIA_TOTAL_BYTES) {
+      return null;
+    }
+    const ext = detectRasterExt(imgBytes);
+    if (!ext) return null;
+    mediaSeq += 1;
+    const assetName = `img-${String(mediaSeq).padStart(4, '0')}${ext}`;
+    totalMediaBytes += imgBytes.byteLength;
+    mediaByZipPath.set(zipPath, assetName);
+    media.push({ assetName, bytes: imgBytes });
+    return assetName;
+  };
+
   let characters = 0;
   let truncated = false;
   let textAvailable = false;
@@ -309,7 +405,7 @@ export async function processEpub(inputPath: string): Promise<EpubProcessingResu
     const entry = entries.get(chapterPath);
     if (!entry) continue;
     const rawHtml = readZipEntry(buffer, entry).toString('utf8');
-    const parsed = sanitizeChapterHtml(rawHtml);
+    const parsed = sanitizeChapterHtml(rawHtml, chapterPath, resolveImageAsset);
     if (!parsed.text && !parsed.html) continue;
 
     const index = chapters.length + 1;
@@ -342,5 +438,6 @@ export async function processEpub(inputPath: string): Promise<EpubProcessingResu
     cover,
     textJson,
     epubJson,
+    media,
   };
 }

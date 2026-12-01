@@ -41,7 +41,7 @@ import type {
   StorageSummary,
 } from '../library-contract.ts';
 import { startPdfWorker, type PdfWorkerHandle } from './pdf-worker.ts';
-import { processEpub } from './epub-worker.ts';
+import { processEpub, type EpubMediaAsset } from './epub-worker.ts';
 import { LibraryStore, type ProcessedDocument, type StoredVersion } from './store.ts';
 
 export const MAX_UPLOAD_BYTES = 250 * 1024 * 1024;
@@ -690,6 +690,16 @@ export class LocalLibrary {
     return join(this.#derivedDirectory, version.sha256, 'epub.json');
   }
 
+  epubMediaResource(bookId: string, assetName: string, versionId?: string): string {
+    if (!/^img-\d{4}\.(?:png|jpg|gif|webp)$/u.test(assetName)) {
+      throw new LibraryError(400, 'Invalid EPUB media asset name');
+    }
+    const version = this.#store.getVersion(bookId, versionId);
+    if (version === undefined) throw new LibraryError(404, 'Book version not found');
+    if (version.format !== 'epub') throw new LibraryError(400, 'Book is not an EPUB document');
+    return join(this.#derivedDirectory, version.sha256, 'media', assetName);
+  }
+
   coverResource(bookId: string, versionId?: string): string {
     const version = this.#store.getVersion(bookId, versionId);
     if (version === undefined) throw new LibraryError(404, 'Book version not found');
@@ -969,10 +979,12 @@ export class LocalLibrary {
       }
       let result;
       let epubJson: string | undefined;
+      let epubMedia: EpubMediaAsset[] | undefined;
       if (format === 'epub') {
         const epubResult = await processEpub(incomingPath);
         result = epubResult;
         epubJson = epubResult.epubJson;
+        epubMedia = epubResult.media;
       } else {
         const worker = startPdfWorker(incomingPath);
         this.#activeWorker = worker;
@@ -1016,6 +1028,13 @@ export class LocalLibrary {
       await atomicWrite(join(derivedDirectory, 'text.json'), result.textJson, id);
       if (epubJson !== undefined) {
         await atomicWrite(join(derivedDirectory, 'epub.json'), epubJson, id);
+        if (epubMedia && epubMedia.length > 0) {
+          const mediaDir = join(derivedDirectory, 'media');
+          await mkdir(mediaDir, { recursive: true, mode: 0o700 });
+          for (const item of epubMedia) {
+            await atomicWrite(join(mediaDir, item.assetName), item.bytes, id);
+          }
+        }
       }
       if (this.#closed) return;
 
