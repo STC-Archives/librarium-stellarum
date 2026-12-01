@@ -179,6 +179,7 @@ export function createSanctuaryScene({ renderer }: { renderer: THREE.WebGLRender
   const physicalBooks: PhysicalBookMesh[] = [];
   const bookTextures = new Set<THREE.Texture>();
   const shelfNameplates: THREE.Mesh[] = [];
+  const shelfTrims: THREE.MeshBasicMaterial[] = [];
 
   const maps = createProceduralMaps(renderer.capabilities.getMaxAnisotropy());
   resources.add(maps);
@@ -718,13 +719,21 @@ export function createSanctuaryScene({ renderer }: { renderer: THREE.WebGLRender
     // Lightweight collision box for the shelf carcass
     addBox(anchor, matCollider, 2.62, 2.95, 0.66, 0, 1.475, 0, { collide: true });
 
-    // Category nameplate plane mounted on shelf crown
+    // Category nameplate plane + glowing collection trim bar mounted on shelf crown
     const plateMat = new THREE.MeshBasicMaterial({ map: makeNameplateTexture(`书廊 ${String(spec.bayIndex + 1).padStart(2, '0')}`, 'COLLECTION / ARCHIVE') });
-    const plate = new THREE.Mesh(new THREE.PlaneGeometry(1.26, 0.16), plateMat);
+    const plate = new THREE.Mesh(new THREE.PlaneGeometry(1.36, 0.17), plateMat);
     plate.position.set(0, 2.84, 0.365);
     anchor.add(plate);
     shelfNameplates.push(plate);
 
+    const trimMat = new THREE.MeshBasicMaterial({ color: '#3b6d72' });
+    resources.add(trimMat);
+    const trimGeo = new THREE.BoxGeometry(2.36, 0.022, 0.026);
+    resources.add(trimGeo);
+    const trimBar = new THREE.Mesh(trimGeo, trimMat);
+    trimBar.position.set(0, 2.73, 0.36);
+    anchor.add(trimBar);
+    shelfTrims.push(trimMat);
     const fallback = new THREE.Group();
     fallback.name = 'shelf-fallback';
     addBox(fallback, matTitanium, 2.6, 2.95, 0.56, 0, 1.475, -0.04, { shadow: true, receive: true });
@@ -900,9 +909,13 @@ export function createSanctuaryScene({ renderer }: { renderer: THREE.WebGLRender
   function populateLibraryBooks(books: LibraryBook[]) {
     clearPhysicalBooks();
 
-    // Group real books by collection for 2F shelves
-    const collectionOrder: string[] = [];
+    const COLLECTION_ACCENTS = ['#8be9df', '#e8be7d', '#b4a0e6', '#8cceac', '#e88799', '#7eb8ef'];
+    const SLOTS_PER_BAY = 48; // 4 tiers × 12 books per tier (6 left + 6 right)
+
+    // Group real books by collection and spill large collections into adjacent shelf bays
+    const bayAssignments: Array<{ colName: string; books: LibraryBook[]; accent: string; partLabel: string }> = [];
     const grouped = new Map<string, LibraryBook[]>();
+    const collectionOrder: string[] = [];
     for (const book of books) {
       const col = book.collection || '个人藏书';
       if (!grouped.has(col)) {
@@ -911,14 +924,29 @@ export function createSanctuaryScene({ renderer }: { renderer: THREE.WebGLRender
       }
       grouped.get(col)!.push(book);
     }
+    collectionOrder.forEach((colName, colIdx) => {
+      const colBooks = grouped.get(colName)!;
+      const accent = COLLECTION_ACCENTS[colIdx % COLLECTION_ACCENTS.length];
+      const chunks = Math.max(1, Math.ceil(colBooks.length / SLOTS_PER_BAY));
+      for (let c = 0; c < chunks && bayAssignments.length < shelfAnchors.length; c++) {
+        const slice = colBooks.slice(c * SLOTS_PER_BAY, (c + 1) * SLOTS_PER_BAY);
+        const partLabel = chunks > 1 ? `${colName} (${c + 1}/${chunks})` : colName;
+        bayAssignments.push({ colName: partLabel, books: slice, accent, partLabel: `${slice.length} / ${SLOTS_PER_BAY} 本馆藏` });
+      }
+    });
 
-    // Update shelf electronic nameplates with actual collection names
+    // Update shelf electronic nameplates & LED trim bars with collection accents
     shelfNameplates.forEach((plate, idx) => {
-      const colName = collectionOrder[idx] ?? `藏书架 ${String(idx + 1).padStart(2, '0')}`;
-      const count = grouped.get(colName)?.length ?? 0;
+      const assigned = bayAssignments[idx];
       const mat = plate.material as THREE.MeshBasicMaterial;
       mat.map?.dispose();
-      mat.map = makeNameplateTexture(colName, count > 0 ? `${count} 本已上架藏书` : 'AVAILABLE BAY');
+      if (assigned) {
+        mat.map = makeNameplateTexture(assigned.colName, assigned.partLabel, assigned.accent);
+        shelfTrims[idx]?.color.set(assigned.accent);
+      } else {
+        mat.map = makeNameplateTexture(`书廊 ${String(idx + 1).padStart(2, '0')}`, 'AVAILABLE BAY · 空闲书架', '#567c82');
+        shelfTrims[idx]?.color.set('#2c4b52');
+      }
       mat.needsUpdate = true;
     });
 
@@ -960,74 +988,67 @@ export function createSanctuaryScene({ renderer }: { renderer: THREE.WebGLRender
       bookSlotMap.set(book.id, { floor: 0, position: worldPos.clone(), label: `${deskEntry.spec.label} · 《${book.title}》` });
     });
 
-    // 6B. Place real books standing upright on 2F modular bookshelves (each spine readable + pull-out on hover!)
-    const shelfList = books.length > 0 ? books : [];
-    // Place books starting at eye-level tiers first (1.26m, 1.78m, 0.74m, 0.22m) for natural first-person browsing
+    // 6B. Place real books standing upright on 2F modular bookshelves (up to 720 volumes across 15 bays)
     const tierHeights = [1.26, 1.78, 0.74, 0.22];
+    let globalIdx = 0;
 
-    shelfList.forEach((book, i) => {
-      const colName = book.collection || '个人藏书';
-      const shelfIdx = Math.max(0, collectionOrder.indexOf(colName)) % shelfAnchors.length;
-      const colBooks = grouped.get(colName) ?? [];
-      const localIdx = Math.max(0, colBooks.indexOf(book));
+    bayAssignments.forEach((bay, shelfIdx) => {
       const anchor = shelfAnchors[shelfIdx];
+      bay.books.forEach((book, localIdx) => {
+        const tier = Math.floor(localIdx / 12) % tierHeights.length;
+        const slotInTier = localIdx % 12;
+        const subBay = slotInTier < 6 ? -1 : 1;
+        const subPos = slotInTier % 6;
 
-      const tier = Math.floor(localIdx / 8) % tierHeights.length;
-      const slotInTier = localIdx % 8;
-      const subBay = slotInTier < 4 ? -1 : 1;
-      const subPos = slotInTier % 4;
+        const thickness = THREE.MathUtils.clamp(0.036 + Math.log10(Math.max(10, book.pageCount)) * 0.013, 0.036, 0.068);
+        const height = 0.34 + (globalIdx % 3) * 0.024;
+        const depth = 0.26;
+        const bg = SPINE_PALETTE[globalIdx % SPINE_PALETTE.length];
+        const accent = bay.accent;
+        globalIdx += 1;
 
-      // Book thickness scales gently with page count (3.6cm to 7.8cm)
-      const thickness = THREE.MathUtils.clamp(0.038 + Math.log10(Math.max(10, book.pageCount)) * 0.015, 0.038, 0.078);
-      const height = 0.34 + (i % 3) * 0.025;
-      const depth = 0.26;
-      const bg = SPINE_PALETTE[i % SPINE_PALETTE.length];
-      const accent = ['#8be9df', '#e8be7d', '#b4a0e6', '#8cceac'][i % 4];
+        const spineTex = makeSpineTexture(book.title, book.author, accent, bg);
+        const coverTex = makeFallbackCoverTexture(book.title, book.author, accent, bg);
+        bookTextures.add(spineTex);
+        bookTextures.add(coverTex);
 
-      const spineTex = makeSpineTexture(book.title, book.author, accent, bg);
-      const coverTex = makeFallbackCoverTexture(book.title, book.author, accent, bg);
-      bookTextures.add(spineTex);
-      bookTextures.add(coverTex);
+        const spineMat = new THREE.MeshStandardMaterial({ map: spineTex, roughness: 0.48, metalness: 0.1 });
+        const coverMat = new THREE.MeshStandardMaterial({ map: coverTex, roughness: 0.45, metalness: 0.08 });
+        const bodyMat = new THREE.MeshStandardMaterial({ color: bg, roughness: 0.62 });
+        loadCoverIntoMaterial(book.coverUrl, coverMat);
 
-      const spineMat = new THREE.MeshStandardMaterial({ map: spineTex, roughness: 0.48, metalness: 0.1 });
-      const coverMat = new THREE.MeshStandardMaterial({ map: coverTex, roughness: 0.45, metalness: 0.08 });
-      const bodyMat = new THREE.MeshStandardMaterial({ color: bg, roughness: 0.62 });
-      loadCoverIntoMaterial(book.coverUrl, coverMat);
+        const mats = [coverMat, bodyMat, matPaper, bodyMat, spineMat, matPaper];
+        const mesh = new THREE.Mesh(new THREE.BoxGeometry(thickness, height, depth), mats);
 
-      // BoxGeometry faces: [+X right cover, -X left cover, +Y top pages, -Y bottom, +Z SPINE facing aisle, -Z fore-edge]
-      const mats = [coverMat, bodyMat, matPaper, bodyMat, spineMat, matPaper];
-      const mesh = new THREE.Mesh(new THREE.BoxGeometry(thickness, height, depth), mats);
+        const localX = subBay * 0.62 + (subPos - 2.5) * 0.165;
+        const localY = tierHeights[tier] + height / 2 + 0.025;
+        const baseLocalZ = 0.16;
+        mesh.position.set(localX, localY, baseLocalZ);
+        mesh.castShadow = true;
+        anchor.add(mesh);
 
-      const localX = subBay * 0.62 + (subPos - 1.5) * 0.22;
-      const localY = tierHeights[tier] + height / 2 + 0.025;
-      const baseLocalZ = 0.16;
-      mesh.position.set(localX, localY, baseLocalZ);
-      mesh.castShadow = true;
-      anchor.add(mesh);
+        const worldPos = new THREE.Vector3();
+        anchor.updateMatrixWorld(true);
+        mesh.getWorldPosition(worldPos);
+        const slotId = `shelf-book-${book.id}`;
+        mesh.userData.interactable = {
+          kind: 'book',
+          book,
+          label: `抽出《${book.title}》(${book.format.toUpperCase()} · ${book.pageCount}${book.format === 'epub' ? '章' : '页'})`,
+          floor: 1,
+          slotId,
+          worldPos,
+        } satisfies InteractableKind;
+        interactableMeshes.push(mesh);
+        physicalBooks.push({ slotId, mesh, baseLocalZ, pullAmount: 0, book, floor: 1, worldPos, materials: [spineMat, coverMat, bodyMat] });
 
-      const worldPos = new THREE.Vector3();
-      anchor.updateMatrixWorld(true);
-      mesh.getWorldPosition(worldPos);
-      const slotId = `shelf-book-${book.id}`;
-      mesh.userData.interactable = {
-        kind: 'book',
-        book,
-        label: `抽出《${book.title}》(${book.format.toUpperCase()} · ${book.pageCount}${book.format === 'epub' ? '章' : '页'})`,
-        floor: 1,
-        slotId,
-        worldPos,
-      } satisfies InteractableKind;
-      interactableMeshes.push(mesh);
-      physicalBooks.push({ slotId, mesh, baseLocalZ, pullAmount: 0, book, floor: 1, worldPos, materials: [spineMat, coverMat, bodyMat] });
-
-      // Prefer 2F bookshelf location for holographic wayfinding when searching a book
-      bookSlotMap.set(book.id, {
-        floor: 1,
-        position: worldPos.clone(),
-        label: `2F ${colName} · 《${book.title}》`,
+        bookSlotMap.set(book.id, {
+          floor: 1,
+          position: worldPos.clone(),
+          label: `2F ${bay.colName} · 《${book.title}》`,
+        });
       });
     });
-
     // 6C. If the user has no personal books yet (or in static preview), place the 6 curated exhibits on 2F & 1F desks
     if (books.length === 0) {
       EXHIBITS.forEach((exhibit, idx) => {
@@ -1068,6 +1089,7 @@ export function createSanctuaryScene({ renderer }: { renderer: THREE.WebGLRender
   populateLibraryBooks([]);
 
   let hoveredSlotId: string | null = null;
+  let highlightedBookId: string | null = null;
   let time = 0;
 
   function setWarm(warm: boolean) {
@@ -1103,15 +1125,17 @@ export function createSanctuaryScene({ renderer }: { renderer: THREE.WebGLRender
       elevatorMoving = false;
     }
 
-    // Smooth pull-out animation for hovered physical books on the shelves
+    // Smooth pull-out animation for hovered or wayfinder-targeted physical books on the shelves
     for (const item of physicalBooks) {
-      const want = item.slotId === hoveredSlotId ? 1 : 0;
-      if (Math.abs(item.pullAmount - want) > 0.005) {
+      const isHovered = item.slotId === hoveredSlotId;
+      const isTargeted = highlightedBookId !== null && item.book?.id === highlightedBookId;
+      const want = isHovered ? 1 : isTargeted ? 0.88 + 0.12 * Math.sin(time * 5.0) : 0;
+      if (isTargeted || Math.abs(item.pullAmount - want) > 0.005) {
         item.pullAmount += (want - item.pullAmount) * Math.min(1, dt * 12);
         if (item.floor === 1) {
-          item.mesh.position.z = item.baseLocalZ + item.pullAmount * 0.14;
+          item.mesh.position.z = item.baseLocalZ + item.pullAmount * 0.16;
         } else {
-          item.mesh.position.y = 0.80 + item.pullAmount * 0.05;
+          item.mesh.position.y = 0.80 + item.pullAmount * 0.06;
         }
         dirty = true;
       }
@@ -1141,6 +1165,8 @@ export function createSanctuaryScene({ renderer }: { renderer: THREE.WebGLRender
     setOnElevatorArrive(cb: () => void) { onElevatorArrive = cb; },
     setOnAssetReady(cb: () => void) { onAssetReady = cb; },
     setHoveredSlot(slotId: string | null) { hoveredSlotId = slotId; },
+    setHighlightedBook(bookId: string | null) { highlightedBookId = bookId; },
+    getShelfCapacity() { return shelfAnchors.length * 48; },
     populateLibraryBooks,
     getBookLocation(bookId: string) { return bookSlotMap.get(bookId) ?? null; },
     setWarm,

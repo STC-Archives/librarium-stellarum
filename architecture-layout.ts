@@ -135,15 +135,14 @@ export const STAIR_LANDINGS: readonly StairLanding[] = [
   { id: 'east-mid', minX: 11.6, maxX: 17.0, minZ: -2.4, maxZ: -0.1, y: 8.1 },
 ];
 
-// 10 modular sci-fi bookshelves on 2F perimeter (radius 18.25m, facing center).
+// 15 modular sci-fi bookshelves on 2F perimeter (radius 18.2m, facing center; 48 volumes/bay = 720 physical slots).
 // Angles avoid the North elevator shaft (angle ~0), West stairwell (around -PI/2), and East stairwell (around +PI/2).
 const BOOKSHELF_ANGLES_2F = [
-  -2.75, -2.40, -2.05,
-  -0.92, -0.58, -0.28,
-  0.28, 0.58, 0.92,
-  2.05, 2.40, 2.75,
+  -2.92, -2.62, -2.32, -2.02,
+  -1.02, -0.74, -0.48, -0.24,
+  0.24, 0.48, 0.74, 1.02,
+  2.02, 2.38, 2.78,
 ];
-
 export const BOOKSHELVES: readonly BookshelfPlacement[] = BOOKSHELF_ANGLES_2F.map((angle, index) => {
   const radius = 18.2;
   const x = Math.sin(angle) * radius;

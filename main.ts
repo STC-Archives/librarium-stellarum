@@ -214,6 +214,7 @@ function start() {
       return;
     }
     wayfinder.setTarget({ bookId: book.id, label: loc.label, floor: loc.floor, position: loc.position }, fps.getPosition());
+    world.setHighlightedBook(book.id);
     wayfinderText.textContent = `光带导航中 → ${loc.label}`;
     wayfinderBanner.hidden = false;
     sfx.playSoftClick();
@@ -305,7 +306,7 @@ function start() {
     try {
       const { LibraryClient } = await import('./library-client');
       const client = new LibraryClient();
-      const page = await client.books({ published: 'true', page: 1, pageSize: 100 });
+      const page = await client.books({ published: 'true', page: 1, pageSize: 500 });
       libraryBooksCache = page.items;
       world.populateLibraryBooks(page.items);
       invalidate();
@@ -354,6 +355,7 @@ function start() {
   $('#hud-drawer-close').addEventListener('click', () => setDrawerOpen(false));
   $('#fps-wayfinder-clear').addEventListener('click', () => {
     wayfinder.clear();
+    world.setHighlightedBook(null);
     wayfinderBanner.hidden = true;
     invalidate();
   });
@@ -457,6 +459,7 @@ function start() {
       fps: fps.getState(),
       elevator: { y: world.getElevatorState().y, targetFloor: world.getElevatorState().targetFloor, moving: world.getElevatorState().moving },
       booksOnShelves: libraryBooksCache.length,
+      shelfCapacity: world.getShelfCapacity(),
       hovered: hoveredInteractable?.label ?? null,
       wayfinder: wayfinder.getTarget()?.label ?? null,
       draws: renderer.info.render.calls,
@@ -477,7 +480,10 @@ function start() {
         moving = fps.update(dt) || moving;
         moving = world.update(dt, paused) || moving;
         moving = wayfinder.update(dt, fps.getPosition()) || moving;
-        if (!wayfinder.getTarget() && !wayfinderBanner.hidden) wayfinderBanner.hidden = true;
+        if (!wayfinder.getTarget() && !wayfinderBanner.hidden) {
+          wayfinderBanner.hidden = true;
+          world.setHighlightedBook(null);
+        }
         elevatorHud.hidden = !world.getElevatorState().inside(fps.getPosition()) || uiBlockingFps();
         updateReticleRaycast(performance.now());
         post.render(dt);
