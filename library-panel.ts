@@ -14,20 +14,71 @@ export function installLibraryPanel({ onRead, onLocate, onOpen, onClose }: {
   panel.id = 'library-panel';
   panel.setAttribute('aria-labelledby', 'library-title');
   panel.innerHTML = `
-    <header class="library-heading"><div><p>PERSONAL ARCHIVE / LOCAL ONLY</p><h2 id="library-title">我的书库</h2><small>真实藏书独立于虚构展品。支持按书目或跨书全文检索并直达页码。</small></div><button id="library-close" type="button" aria-label="关闭我的书库">×</button></header>
-    <form id="library-search-form" class="library-filters"><label>检索<input id="library-query" type="search" placeholder="标题、作者、分类或正文关键词" maxlength="300" /></label><label>范围<select id="library-scope"><option value="catalog">搜书目</option><option value="fulltext">搜正文全文</option></select></label><label>集合<select id="library-collection"><option value="">全部集合</option></select></label><button type="submit">搜索</button><a href="admin.html">导入 / 管理书库 ↗</a></form>
+    <header class="library-heading">
+      <div>
+        <p>PERSONAL ARCHIVE / READING WORKBENCH</p>
+        <h2 id="library-title">我的书库 · 阅读工作台</h2>
+        <small>支持继续上次阅读、跨书正文 FTS5 检索与全库划线书摘汇总。</small>
+      </div>
+      <div class="library-heading-actions">
+        <button id="library-export-md" type="button">导出全库书摘 ↓</button>
+        <a href="admin.html">导入 / 管理书库 ↗</a>
+        <button id="library-close" type="button" aria-label="关闭我的书库">×</button>
+      </div>
+    </header>
+    <section id="library-recent" class="library-recent" aria-label="继续阅读" hidden>
+      <p class="library-section-eyebrow">CONTINUE READING / 最近在读</p>
+      <div id="library-recent-list" class="library-recent-list"></div>
+    </section>
+    <form id="library-search-form" class="library-filters">
+      <label>检索
+        <input id="library-query" type="search" placeholder="标题、作者、正文关键词或笔记内容" maxlength="300" />
+      </label>
+      <label>范围
+        <select id="library-scope">
+          <option value="catalog">搜书目</option>
+          <option value="fulltext">搜正文全文</option>
+          <option value="notes">我的划线与书摘</option>
+        </select>
+      </label>
+      <label id="library-color-wrap" hidden>颜色
+        <select id="library-color">
+          <option value="">全部颜色</option>
+          <option value="gold">暖金 (Gold)</option>
+          <option value="cyan">星青 (Cyan)</option>
+          <option value="mint">薄荷 (Mint)</option>
+          <option value="rose">暮粉 (Rose)</option>
+        </select>
+      </label>
+      <label>集合
+        <select id="library-collection"><option value="">全部集合</option></select>
+      </label>
+      <button type="submit">搜索</button>
+    </form>
     <p id="library-status" role="status" aria-live="polite"></p>
     <div id="library-results" class="library-results" aria-busy="false"></div>
-    <footer class="library-pagination"><button id="library-prev" type="button">上一页</button><span id="library-page"></span><button id="library-next" type="button">下一页</button><button id="library-refresh" type="button">刷新</button></footer>`;
+    <footer class="library-pagination">
+      <button id="library-prev" type="button">上一页</button>
+      <span id="library-page"></span>
+      <button id="library-next" type="button">下一页</button>
+      <button id="library-refresh" type="button">刷新</button>
+    </footer>`;
   document.querySelector('#app')!.append(panel);
+
   const query = panel.querySelector<HTMLInputElement>('#library-query')!;
   const scope = panel.querySelector<HTMLSelectElement>('#library-scope')!;
+  const colorWrap = panel.querySelector<HTMLElement>('#library-color-wrap')!;
+  const colorSelect = panel.querySelector<HTMLSelectElement>('#library-color')!;
   const collection = panel.querySelector<HTMLSelectElement>('#library-collection')!;
+  const recentSection = panel.querySelector<HTMLElement>('#library-recent')!;
+  const recentList = panel.querySelector<HTMLElement>('#library-recent-list')!;
   const status = panel.querySelector<HTMLElement>('#library-status')!;
   const results = panel.querySelector<HTMLElement>('#library-results')!;
   const pageLabel = panel.querySelector<HTMLElement>('#library-page')!;
   const previous = panel.querySelector<HTMLButtonElement>('#library-prev')!;
   const next = panel.querySelector<HTMLButtonElement>('#library-next')!;
+  const exportBtn = panel.querySelector<HTMLButtonElement>('#library-export-md')!;
+
   let page = 1, total = 0, generation = 0, choosing = false, opened = false;
   const pageSize = 24;
 
@@ -35,6 +86,7 @@ export function installLibraryPanel({ onRead, onLocate, onOpen, onClose }: {
     status.textContent = text;
     status.dataset.error = String(error);
   }
+
   function release() {
     if (!opened) return;
     opened = false;
@@ -44,13 +96,31 @@ export function installLibraryPanel({ onRead, onLocate, onOpen, onClose }: {
     onClose();
     trigger.focus({ preventScroll: true });
   }
+
   function close() {
     if (!panel.open) return;
     panel.close();
     release();
   }
+
   panel.addEventListener('close', () => { if (!panel.open) release(); });
   panel.querySelector('#library-close')!.addEventListener('click', close);
+
+  exportBtn.addEventListener('click', async () => {
+    try {
+      const md = await client.exportNotesMarkdown();
+      const blob = new Blob([md], { type: 'text/markdown;charset=utf-8' });
+      const url = URL.createObjectURL(blob);
+      const link = document.createElement('a');
+      link.href = url;
+      link.download = 'stellar-library-notes.md';
+      link.click();
+      setTimeout(() => URL.revokeObjectURL(url), 1000);
+      message('已导出全库书签与划线笔记（Markdown）。');
+    } catch (error) {
+      message(error instanceof Error ? error.message : '导出书摘失败。', true);
+    }
+  });
 
   async function choose(id: string, initialPage?: number) {
     if (choosing || !panel.open) return;
@@ -71,14 +141,103 @@ export function installLibraryPanel({ onRead, onLocate, onOpen, onClose }: {
     } finally { if (request === generation) choosing = false; }
   }
 
+  function renderRecentBar(items: LibraryBook[]) {
+    const inProgress = items
+      .filter(b => typeof b.readingPage === 'number' && b.readingPage >= 1 && b.readingUpdatedAt)
+      .sort((a, b) => (b.readingUpdatedAt ?? '').localeCompare(a.readingUpdatedAt ?? ''))
+      .slice(0, 4);
+
+    if (inProgress.length === 0 || scope.value !== 'catalog' || query.value.trim() !== '') {
+      recentSection.hidden = true;
+      recentList.replaceChildren();
+      return;
+    }
+
+    recentList.replaceChildren();
+    for (const book of inProgress) {
+      const unit = book.format === 'epub' ? '章' : '页';
+      const cur = Math.min(book.pageCount, Math.max(1, book.readingPage ?? 1));
+      const pct = Math.round((cur / Math.max(1, book.pageCount)) * 100);
+      const btn = document.createElement('button');
+      btn.type = 'button';
+      btn.className = 'library-recent-chip';
+      btn.innerHTML = `
+        <img src="${book.coverUrl}" alt="" width="38" height="52" loading="lazy" />
+        <div>
+          <strong></strong>
+          <small>读至第 ${cur} / ${book.pageCount} ${unit} (${pct}%)</small>
+        </div>`;
+      btn.querySelector('strong')!.textContent = book.title;
+      btn.addEventListener('click', () => { void choose(book.id, cur); });
+      recentList.append(btn);
+    }
+    recentSection.hidden = false;
+  }
+
   async function load() {
     const request = ++generation;
     choosing = false;
+    colorWrap.hidden = scope.value !== 'notes';
     results.setAttribute('aria-busy', 'true');
     results.replaceChildren();
     previous.disabled = next.disabled = true;
     const trimmed = query.value.trim();
+
+    if (scope.value === 'notes') {
+      recentSection.hidden = true;
+      message('正在汇总全库划线与笔记…');
+      try {
+        const res = await client.allAnnotations({
+          q: trimmed,
+          color: colorSelect.value,
+          collection: collection.value,
+        });
+        if (request !== generation || !panel.open) return;
+        for (const hit of res.items) {
+          const unitLabel = hit.format === 'epub' ? `第 ${hit.page} 章` : `第 ${hit.page} 页`;
+          const card = document.createElement('article');
+          card.className = 'library-card library-note-hit';
+          card.dataset.color = hit.color;
+          const image = document.createElement('img');
+          image.src = hit.coverUrl; image.alt = ''; image.loading = 'lazy'; image.width = 160; image.height = 210;
+          const info = document.createElement('div');
+          const title = document.createElement('h3'); title.textContent = hit.title;
+          const meta = document.createElement('p'); meta.className = 'library-hit-page';
+          meta.textContent = `${unitLabel} · ${hit.format.toUpperCase()}${hit.collection ? ` · ${hit.collection}` : ''}`;
+          const quote = document.createElement('blockquote');
+          quote.className = 'library-note-quote';
+          quote.textContent = hit.quote.length > 160 ? `${hit.quote.slice(0, 159)}…` : hit.quote;
+          info.append(title, meta, quote);
+          if (hit.note) {
+            const note = document.createElement('small');
+            note.className = 'library-note-body';
+            note.textContent = `批注：${hit.note}`;
+            info.append(note);
+          }
+          const actionRow = document.createElement('div');
+          actionRow.className = 'library-card-actions';
+          const read = document.createElement('button');
+          read.type = 'button';
+          read.textContent = `直达${unitLabel}`;
+          read.addEventListener('click', () => { void choose(hit.bookId, hit.page); });
+          actionRow.append(read);
+          info.append(actionRow);
+          card.append(image, info);
+          results.append(card);
+        }
+        pageLabel.textContent = `共 ${res.items.length} 条书摘`;
+        message(res.items.length ? `找到 ${res.items.length} 条划线笔记` : '暂无匹配的划线或笔记。阅读时拖选正文即可添加四色高亮。');
+      } catch (error) {
+        if (request === generation && panel.open) {
+          message(error instanceof Error ? error.message : '读取划线笔记失败。', true);
+          pageLabel.textContent = '—';
+        }
+      } finally { if (request === generation) results.setAttribute('aria-busy', 'false'); }
+      return;
+    }
+
     if (scope.value === 'fulltext') {
+      recentSection.hidden = true;
       if (!trimmed) {
         pageLabel.textContent = '全文检索';
         message('请输入要搜索的正文关键词（支持中文短语跨书检索）。');
@@ -98,12 +257,12 @@ export function installLibraryPanel({ onRead, onLocate, onOpen, onClose }: {
           const info = document.createElement('div');
           const title = document.createElement('h3'); title.textContent = hit.title;
           const pageBadge = document.createElement('p'); pageBadge.className = 'library-hit-page';
-          pageBadge.textContent = `命中第 ${hit.page} 页${hit.author ? ` · ${hit.author}` : ''}`;
+          pageBadge.textContent = `命中第 ${hit.page} 页/章${hit.author ? ` · ${hit.author}` : ''}`;
           const snippet = document.createElement('small'); snippet.className = 'library-hit-snippet';
           snippet.textContent = hit.snippet;
           const actionRow = document.createElement('div');
           actionRow.className = 'library-card-actions';
-          const read = document.createElement('button'); read.type = 'button'; read.textContent = `直达第 ${hit.page} 页`;
+          const read = document.createElement('button'); read.type = 'button'; read.textContent = `直达第 ${hit.page} 页/章`;
           read.addEventListener('click', () => { void choose(hit.bookId, hit.page); });
           actionRow.append(read);
           if (onLocate) {
@@ -129,9 +288,10 @@ export function installLibraryPanel({ onRead, onLocate, onOpen, onClose }: {
       } finally { if (request === generation) results.setAttribute('aria-busy', 'false'); }
       return;
     }
+
     message('正在读取本地书目…');
     try {
-      const response = await client.books({ q: query.value.trim(), collection: collection.value, page, pageSize });
+      const response = await client.books({ q: trimmed, collection: collection.value, page, pageSize });
       if (request !== generation || !panel.open) return;
       if (page > 1 && !response.items.length && response.total) { page = Math.ceil(response.total / pageSize); await load(); return; }
       total = response.total;
@@ -139,32 +299,63 @@ export function installLibraryPanel({ onRead, onLocate, onOpen, onClose }: {
       const options = [new Option('全部集合', ''), ...response.collections.map(name => new Option(name, name))];
       collection.replaceChildren(...options);
       collection.value = selectedCollection;
+
+      renderRecentBar(response.items);
+
       for (const book of response.items) {
+        const unit = book.format === 'epub' ? '章' : '页';
+        const hasProgress = typeof book.readingPage === 'number' && book.readingPage >= 1;
+        const curPage = hasProgress ? Math.min(book.pageCount, book.readingPage!) : 0;
+        const pct = hasProgress ? Math.round((curPage / Math.max(1, book.pageCount)) * 100) : 0;
+
         const card = document.createElement('article');
         card.className = 'library-card';
         card.dataset.bookId = book.id;
         const image = document.createElement('img');
         image.src = book.coverUrl; image.alt = ''; image.loading = 'lazy'; image.width = 160; image.height = 210;
         const info = document.createElement('div');
+        const headRow = document.createElement('div');
+        headRow.className = 'library-card-title-row';
         const title = document.createElement('h3'); title.textContent = book.title;
+        const fmtBadge = document.createElement('span');
+        fmtBadge.className = 'library-format-badge';
+        fmtBadge.textContent = book.format.toUpperCase();
+        headRow.append(title, fmtBadge);
+
         const author = document.createElement('p'); author.textContent = book.author || '作者未填写';
-        const detail = document.createElement('small'); detail.textContent = [book.collection, book.category, `${book.pageCount} 页`].filter(Boolean).join(' · ');
+        const noteTag = (book.annotationCount ?? 0) > 0 ? `✎ ${book.annotationCount} 笔记` : '';
+        const detail = document.createElement('small');
+        detail.textContent = [book.collection, book.category, `${book.pageCount} ${unit}`, noteTag].filter(Boolean).join(' · ');
+
+        info.append(headRow, author, detail);
+
+        if (hasProgress) {
+          const progWrap = document.createElement('div');
+          progWrap.className = 'library-card-progress';
+          progWrap.innerHTML = `<div class="library-card-progress-bar"><span style="width:${pct}%"></span></div><small>已读至第 ${curPage} ${unit} (${pct}%)</small>`;
+          info.append(progWrap);
+        }
+
         const actionRow = document.createElement('div');
         actionRow.className = 'library-card-actions';
-        const read = document.createElement('button'); read.type = 'button'; read.textContent = '开始阅读';
-        read.addEventListener('click', () => { void choose(book.id); });
+        const read = document.createElement('button');
+        read.type = 'button';
+        read.textContent = hasProgress ? `继续阅读 (第 ${curPage} ${unit})` : '开始阅读';
+        read.addEventListener('click', () => { void choose(book.id, hasProgress ? curPage : undefined); });
         actionRow.append(read);
         if (onLocate) {
           const locate = document.createElement('button'); locate.type = 'button'; locate.className = 'library-locate-btn'; locate.textContent = '光带寻书';
           locate.addEventListener('click', () => { close(); onLocate(book); });
           actionRow.append(locate);
         }
-        info.append(title, author, detail, actionRow); card.append(image, info); results.append(card);
+        info.append(actionRow);
+        card.append(image, info);
+        results.append(card);
       }
       const pages = Math.max(1, Math.ceil(total / pageSize));
       pageLabel.textContent = `${page} / ${pages}`;
       previous.disabled = page <= 1; next.disabled = page >= pages;
-      message(total ? `${total} 本藏书 · 每页最多 ${pageSize} 本` : query.value || collection.value ? '没有匹配的已上架书籍。' : '书库还没有已上架的书。前往“导入 / 管理书库”，导入 PDF 并上架。');
+      message(total ? `${total} 本藏书 · 每页最多 ${pageSize} 本` : query.value || collection.value ? '没有匹配的已上架书籍。' : '书库还没有已上架的书。前往“导入 / 管理书库”，导入 PDF 或 EPUB 并上架。');
     } catch (error) {
       if (request === generation && panel.open) {
         message(error instanceof Error ? error.message : '书库请求失败，请重试。', true);
@@ -183,8 +374,10 @@ export function installLibraryPanel({ onRead, onLocate, onOpen, onClose }: {
     await load();
     if (panel.open) query.focus({ preventScroll: true });
   }
+
   panel.querySelector('#library-search-form')!.addEventListener('submit', event => { event.preventDefault(); page = 1; void load(); });
   scope.addEventListener('change', () => { page = 1; void load(); });
+  colorSelect.addEventListener('change', () => { page = 1; void load(); });
   collection.addEventListener('change', () => { page = 1; void load(); });
   previous.addEventListener('click', () => { --page; void load(); });
   next.addEventListener('click', () => { ++page; void load(); });

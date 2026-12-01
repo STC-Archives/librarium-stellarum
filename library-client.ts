@@ -1,4 +1,4 @@
-import type { Annotation, AnnotationCreate, AnnotationUpdate, BatchBookResult, BatchBookUpdate, Bookmark, BookPage, BookQuery, BookSearchResult, BookUpdate, EpubBookContent, FullTextSearchResult, ImportJob, ImportPage, ImportRequest, LibraryBook, LibraryInfo, ReadingState, ReadingStateUpdate, StorageCleanupResult, StorageSummary } from './library-contract';
+import type { Annotation, AnnotationCreate, AnnotationSearchResult, AnnotationUpdate, BatchBookResult, BatchBookUpdate, Bookmark, BookPage, BookQuery, BookSearchResult, BookUpdate, EpubBookContent, FullTextSearchResult, ImportJob, ImportPage, ImportRequest, LibraryBook, LibraryInfo, ReadingState, ReadingStateUpdate, StorageCleanupResult, StorageSummary } from './library-contract';
 
 const SERVICE_HINT = '本地书库服务未连接。请运行 npm run dev，或 npm run build 后运行 npm start。';
 
@@ -100,6 +100,13 @@ export class LibraryClient {
     const search = new URLSearchParams({ q });
     if (collection) search.set('collection', collection);
     return this.request<FullTextSearchResult>(`search?${search}`);
+  }
+  allAnnotations(options: { q?: string; color?: string; collection?: string } = {}) {
+    const search = new URLSearchParams();
+    if (options.q) search.set('q', options.q);
+    if (options.color) search.set('color', options.color);
+    if (options.collection) search.set('collection', options.collection);
+    return this.request<AnnotationSearchResult>(`annotations?${search}`);
   }
   storageSummary() {
     return this.request<StorageSummary>('storage');

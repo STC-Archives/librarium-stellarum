@@ -26,6 +26,9 @@ export type LibraryBook = LibraryMetadata & {
   coverUrl: string;
   rightsUrl: string;
   textAvailable: boolean;
+  readingPage?: number | null;
+  readingUpdatedAt?: string | null;
+  annotationCount?: number;
 };
 
 export type EpubChapter = {
@@ -162,6 +165,25 @@ export type FullTextHit = {
 export type FullTextSearchResult = {
   query: string;
   hits: FullTextHit[];
+};
+
+export type AnnotationHit = {
+  id: string;
+  bookId: string;
+  title: string;
+  author: string;
+  collection: string;
+  format: DocumentFormat;
+  coverUrl: string;
+  page: number;
+  quote: string;
+  note: string;
+  color: AnnotationColor;
+  createdAt: string;
+  updatedAt: string;
+};
+export type AnnotationSearchResult = {
+  items: AnnotationHit[];
 };
 
 export type StorageSummary = {

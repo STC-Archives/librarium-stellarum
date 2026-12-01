@@ -19,6 +19,7 @@ import { DatabaseSync } from 'node:sqlite';
 import type {
   Annotation,
   AnnotationColor,
+  AnnotationSearchResult,
   BatchBookResult,
   BatchBookUpdate,
   Bookmark,
@@ -533,6 +534,24 @@ export class LocalLibrary {
       limit: Math.min(80, Math.max(1, options?.limit ?? 40)),
     });
     return { query: trimmed, hits };
+  }
+
+  searchAnnotations(options?: {
+    q?: string;
+    color?: string;
+    collection?: string;
+    published?: 'true' | 'all';
+    limit?: number;
+  }): AnnotationSearchResult {
+    return {
+      items: this.#store.listAllAnnotations({
+        q: (options?.q ?? '').trim().slice(0, 200),
+        color: (options?.color ?? '').trim(),
+        collection: (options?.collection ?? '').trim().slice(0, 200),
+        publishedOnly: (options?.published ?? 'true') !== 'all',
+        limit: Math.min(120, Math.max(1, options?.limit ?? 60)),
+      }),
+    };
   }
 
   async #indexBookPages(bookId: string, sha256: string): Promise<void> {

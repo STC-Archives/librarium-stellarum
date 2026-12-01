@@ -4,6 +4,7 @@ import type {
   Annotation,
   AnnotationColor,
   AnnotationCreate,
+  AnnotationHit,
   Bookmark,
   BookPage,
   BookQuery,
@@ -59,9 +60,12 @@ const BOOK_SELECT = `
   SELECT b.id, b.title, b.author, b.description, b.language, b.category,
          b.collection, b.source_url, b.license, b.published, b.added_at,
          b.updated_at, v.id AS version_id, v.format, v.filename, v.bytes, v.page_count,
-         v.sha256, v.text_available
+         v.sha256, v.text_available,
+         rs.page AS reading_page, rs.updated_at AS reading_updated_at,
+         (SELECT COUNT(*) FROM annotations a WHERE a.book_id = b.id) AS annotation_count
     FROM books b
-    JOIN versions v ON v.id = b.current_version_id`;
+    JOIN versions v ON v.id = b.current_version_id
+    LEFT JOIN reading_state rs ON rs.book_id = b.id`;
 
 function text(row: SqlRow, key: string): string {
   const value = row[key];
@@ -99,6 +103,9 @@ function bookFromRow(row: SqlRow): LibraryBook {
     coverUrl: `/api/books/${id}/cover?version=${versionId}`,
     rightsUrl: `/api/books/${id}/rights`,
     textAvailable: number(row, 'text_available') === 1,
+    readingPage: row.reading_page === null || row.reading_page === undefined ? null : number(row, 'reading_page'),
+    readingUpdatedAt: row.reading_updated_at === null || row.reading_updated_at === undefined ? null : text(row, 'reading_updated_at'),
+    annotationCount: number(row, 'annotation_count'),
   };
 }
 
@@ -745,6 +752,61 @@ export class LibraryStore {
         coverUrl: `/api/books/${bookId}/cover?version=${versionId}`,
         page: number(row, 'page'),
         snippet,
+      };
+    });
+  }
+
+  listAllAnnotations(options: {
+    q: string;
+    color: string;
+    collection: string;
+    publishedOnly: boolean;
+    limit: number;
+  }): AnnotationHit[] {
+    const clauses: string[] = [];
+    const params: Array<string | number> = [];
+    if (options.publishedOnly) clauses.push('b.published = 1');
+    if (options.collection !== '') {
+      clauses.push('b.collection = ?');
+      params.push(options.collection);
+    }
+    if (options.color === 'gold' || options.color === 'cyan' || options.color === 'rose' || options.color === 'mint') {
+      clauses.push('a.color = ?');
+      params.push(options.color);
+    }
+    if (options.q !== '') {
+      const pattern = `%${escapeLike(options.q)}%`;
+      clauses.push(`(a.quote LIKE ? ESCAPE '\\' OR a.note LIKE ? ESCAPE '\\' OR b.title LIKE ? ESCAPE '\\')`);
+      params.push(pattern, pattern, pattern);
+    }
+    const where = clauses.length > 0 ? `WHERE ${clauses.join(' AND ')}` : '';
+    const rows = this.#prepare(`
+      SELECT a.id, a.book_id, a.page, a.quote, a.note, a.color, a.created_at, a.updated_at,
+             b.title, b.author, b.collection, v.id AS version_id, v.format
+        FROM annotations a
+        JOIN books b ON b.id = a.book_id
+        JOIN versions v ON v.id = b.current_version_id
+        ${where}
+       ORDER BY a.updated_at DESC, a.created_at DESC
+       LIMIT ?`).all(...params, options.limit) as SqlRow[];
+
+    return rows.map(row => {
+      const bookId = text(row, 'book_id');
+      const versionId = text(row, 'version_id');
+      return {
+        id: text(row, 'id'),
+        bookId,
+        title: text(row, 'title'),
+        author: text(row, 'author'),
+        collection: text(row, 'collection'),
+        format: (text(row, 'format') === 'epub' ? 'epub' : 'pdf') as DocumentFormat,
+        coverUrl: `/api/books/${bookId}/cover?version=${versionId}`,
+        page: number(row, 'page'),
+        quote: text(row, 'quote'),
+        note: text(row, 'note'),
+        color: text(row, 'color') as AnnotationColor,
+        createdAt: text(row, 'created_at'),
+        updatedAt: text(row, 'updated_at'),
       };
     });
   }

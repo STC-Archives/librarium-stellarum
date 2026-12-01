@@ -350,6 +350,16 @@ export async function createLibraryServer(options: {
       sendJson(response, 200, library.searchFullText(q, { published, collection, limit }));
       return;
     }
+    if (url.pathname === '/api/annotations') {
+      if (method !== 'GET') return sendMethodNotAllowed(response, ['GET']);
+      const q = url.searchParams.get('q') ?? '';
+      const color = url.searchParams.get('color') ?? '';
+      const collection = url.searchParams.get('collection') ?? '';
+      const published = url.searchParams.get('published') === 'all' ? 'all' : 'true';
+      const limit = positiveInteger(url.searchParams.get('limit'), 60, 120);
+      sendJson(response, 200, library.searchAnnotations({ q, color, collection, published, limit }));
+      return;
+    }
     if (url.pathname === '/api/imports') {
       if (method === 'GET') {
         const page = positiveInteger(url.searchParams.get('page'), 1);

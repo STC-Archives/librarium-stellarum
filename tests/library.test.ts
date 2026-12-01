@@ -6,7 +6,7 @@ import { join } from 'node:path';
 import type { AddressInfo } from 'node:net';
 import { request as httpRequest } from 'node:http';
 import { createHash } from 'node:crypto';
-import type { Annotation, Bookmark, BookPage, ImportJob, LibraryBook, LibraryInfo, StorageCleanupResult, StorageSummary } from '../library-contract.ts';
+import type { Annotation, AnnotationSearchResult, Bookmark, BookPage, ImportJob, LibraryBook, LibraryInfo, ReadingState, StorageCleanupResult, StorageSummary } from '../library-contract.ts';
 
 const sample = await readFile(new URL('../public/books/zh-0087_read.pdf', import.meta.url));
 const damaged = await readFile(new URL('./fixtures/damaged.pdf', import.meta.url));
@@ -665,5 +665,44 @@ test('Storage summary and cleanup reclaim historical versions and failed imports
     assert.equal(activeFileResp.status, 200);
     assert.equal((await activeFileResp.arrayBuffer()).byteLength, sample.byteLength);
     await assert.rejects(stat(join(dir, 'objects', v1Book.sha256)));
+  });
+});
+
+test('Book list joins reading progress/annotation counts and /api/annotations filters global highlights', async () => {
+  await isolated(async app => {
+    const epubJob = await upload(app, 'voyage.epub', makeSampleEpub(false));
+    assert.equal(epubJob.status, 'ready');
+    const bookId = epubJob.bookId!;
+    await json<LibraryBook>(app, `/api/books/${bookId}`, 'PATCH', { published: true, collection: '星海馆藏' });
+    await json<ReadingState>(app, `/api/books/${bookId}/reading`, 'PUT', { page: 2, layout: 'single', zoom: 1 });
+    await json<Annotation>(app, `/api/books/${bookId}/annotations`, 'POST', {
+      page: 1,
+      rects: [{ x: 0, y: 0, w: 1, h: 0.04 }],
+      quote: '跃迁引擎在静默星海点亮。',
+      note: '星海笔记',
+      color: 'mint',
+    });
+    await json<Annotation>(app, `/api/books/${bookId}/annotations`, 'POST', {
+      page: 2,
+      rects: [{ x: 0, y: 0, w: 1, h: 0.04 }],
+      quote: '来自地球的电报',
+      note: '回声记录',
+      color: 'rose',
+    });
+
+    const listed = await json<BookPage>(app, '/api/books?published=true');
+    const found = listed.items.find(b => b.id === bookId)!;
+    assert.equal(found.readingPage, 2);
+    assert.ok(found.readingUpdatedAt);
+    assert.equal(found.annotationCount, 2);
+
+    const mintHits = await json<AnnotationSearchResult>(app, '/api/annotations?color=mint');
+    assert.equal(mintHits.items.length, 1);
+    assert.equal(mintHits.items[0].quote, '跃迁引擎在静默星海点亮。');
+    assert.equal(mintHits.items[0].format, 'epub');
+
+    const queryHits = await json<AnnotationSearchResult>(app, `/api/annotations?q=${encodeURIComponent('回声记录')}&collection=${encodeURIComponent('星海馆藏')}`);
+    assert.equal(queryHits.items.length, 1);
+    assert.equal(queryHits.items[0].color, 'rose');
   });
 });
