@@ -57,6 +57,10 @@ def wait_server(url: str, timeout: float = 20.0) -> None:
 
 
 def build_sample_epub() -> bytes:
+    tiny_png = (
+        b'\x89PNG\r\n\x1a\n\x00\x00\x00\rIHDR\x00\x00\x00\x01\x00\x00\x00\x01\x08\x06\x00\x00\x00\x1f\x15\xc4\x89'
+        b'\x00\x00\x00\rIDATx\x9cc\xf8\xcf\xc0\xf0\x1f\x00\x05\x00\x01\xff\x89\x99=\x1d\x00\x00\x00\x00IEND\xaeB`\x82'
+    )
     buf = io.BytesIO()
     with zipfile.ZipFile(buf, 'w', compression=zipfile.ZIP_STORED) as zf:
         zf.writestr('mimetype', 'application/epub+zip')
@@ -75,14 +79,18 @@ def build_sample_epub() -> bytes:
             '<manifest>'
             '<item id="ch1" href="ch1.xhtml" media-type="application/xhtml+xml"/>'
             '<item id="ch2" href="ch2.xhtml" media-type="application/xhtml+xml"/>'
+            '<item id="img1" href="img/chart.png" media-type="image/png"/>'
             '</manifest>'
             '<spine><itemref idref="ch1"/><itemref idref="ch2"/></spine>'
             '</package>',
         )
+        zf.writestr('OEBPS/img/chart.png', tiny_png)
         zf.writestr(
             'OEBPS/ch1.xhtml',
             '<html><body><h1>第一章 星门初启</h1>'
             '<p>在第三观测层的穹顶之下，星光沿着玻璃弧面缓缓流动。</p>'
+            '<figure><img src="img/chart.png" alt="穹顶星图"/></figure>'
+            '<table><tr><th>观测区</th><td>北天极</td></tr></table>'
             '</body></html>',
         )
         zf.writestr(
@@ -208,6 +216,7 @@ def main() -> None:
                 state = page.evaluate('window.__sanctuary.getState()')
                 check(state['booksOnShelves'] >= 2, 'Personal PDF & EPUB books sync onto 3D sanctuary shelves')
                 check(state['fps']['floor'] == 0, 'Player spawns on 1F atrium')
+                check(state['shelfCapacity'] == 720, '2F sanctuary provides 720 physical shelf slots')
                 page.screenshot(path=str(OUT / 'sanctuary-1f.png'))
 
                 # 2. Teleport to 2F & 3F, verify floor badge and elevator motion
@@ -267,6 +276,8 @@ def main() -> None:
                 page.wait_for_selector('#epub-reader:not([hidden])', timeout=10000)
                 page.wait_for_function('document.querySelector("#epub-content")?.textContent?.includes("星光沿着玻璃弧面")', timeout=10000)
                 check(True, 'EPUB reader loads sanitized chapter 1 content')
+                check(page.locator('#epub-content img[alt="穹顶星图"]').count() == 1, 'EPUB reader renders hydrated embedded raster image')
+                check(page.locator('#epub-content table').count() == 1, 'EPUB reader renders sanitized chapter table')
 
                 # Select text in EPUB chapter and create a gold highlight
                 page.evaluate('''() => {
@@ -296,6 +307,15 @@ def main() -> None:
                 check(True, 'EPUB next-chapter navigation works')
                 page.click('#epub-close')
                 check(page.locator('#epub-reader').is_hidden(), 'EPUB reader closes cleanly')
+                # Verify Reading Workbench: Continue Reading strip & global Highlights/Notes scope
+                page.click('#library-toggle')
+                page.wait_for_selector('#library-panel:not([hidden])', timeout=10000)
+                page.wait_for_selector('#library-recent:not([hidden])', timeout=5000)
+                check(page.locator('.library-recent-chip').count() >= 1, 'Reading workbench shows Continue Reading strip')
+                page.select_option('#library-scope', 'notes')
+                page.wait_for_selector('.library-note-hit', timeout=5000)
+                check(page.locator('.library-note-hit').count() >= 1, 'Reading workbench lists cross-book highlights & notes')
+                page.click('#library-close')
 
                 # 7. Admin UI verification: storage summary, book list, and Markdown export button
                 admin_page = context.new_page()
