@@ -726,3 +726,29 @@ test('HTTP layer negotiates compression, serves ETag 304 and immutable versioned
     assert.equal(list720.pageSize, 720);
   });
 });
+
+test('Book list supports format, reading=active, and sort=recent|title|progress filters', async () => {
+  await isolated(async app => {
+    const pdfJob = await upload(app, 'alpha.pdf', sample);
+    const epubJob = await upload(app, 'beta.epub', makeSampleEpub(false));
+    assert.equal(pdfJob.status, 'ready');
+    assert.equal(epubJob.status, 'ready');
+    await json<LibraryBook>(app, `/api/books/${pdfJob.bookId!}`, 'PATCH', { published: true, title: 'Zeta PDF' });
+    await json<LibraryBook>(app, `/api/books/${epubJob.bookId!}`, 'PATCH', { published: true, title: 'Alpha EPUB' });
+    await json<ReadingState>(app, `/api/books/${epubJob.bookId!}/reading`, 'PUT', { page: 2, layout: 'single', zoom: 1 });
+
+    const onlyEpub = await json<BookPage>(app, '/api/books?published=true&format=epub');
+    assert.equal(onlyEpub.total, 1);
+    assert.equal(onlyEpub.items[0].format, 'epub');
+
+    const onlyActive = await json<BookPage>(app, '/api/books?published=true&reading=active');
+    assert.equal(onlyActive.total, 1);
+    assert.equal(onlyActive.items[0].id, epubJob.bookId!);
+
+    const byTitle = await json<BookPage>(app, '/api/books?published=true&sort=title');
+    assert.equal(byTitle.items[0].title, 'Alpha EPUB');
+
+    const byProgress = await json<BookPage>(app, '/api/books?published=true&sort=progress');
+    assert.equal(byProgress.items[0].id, epubJob.bookId!);
+  });
+});

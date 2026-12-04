@@ -77,10 +77,15 @@ export type ImportPage = {
   pageSize: number;
 };
 
+export type BookSort = 'added' | 'recent' | 'title' | 'progress';
+
 export type BookQuery = {
   q?: string;
   collection?: string;
   published?: 'true' | 'false' | 'all';
+  format?: '' | DocumentFormat;
+  reading?: '' | 'active';
+  sort?: BookSort;
   page?: number;
   pageSize?: number;
 };

@@ -62,10 +62,11 @@ const BOOK_SELECT = `
          b.updated_at, v.id AS version_id, v.format, v.filename, v.bytes, v.page_count,
          v.sha256, v.text_available,
          rs.page AS reading_page, rs.updated_at AS reading_updated_at,
-         (SELECT COUNT(*) FROM annotations a WHERE a.book_id = b.id) AS annotation_count
+         COALESCE(ac.cnt, 0) AS annotation_count
     FROM books b
     JOIN versions v ON v.id = b.current_version_id
-    LEFT JOIN reading_state rs ON rs.book_id = b.id`;
+    LEFT JOIN reading_state rs ON rs.book_id = b.id
+    LEFT JOIN (SELECT book_id, COUNT(*) AS cnt FROM annotations GROUP BY book_id) ac ON ac.book_id = b.id`;
 
 function text(row: SqlRow, key: string): string {
   const value = row[key];
@@ -132,6 +133,7 @@ function escapeLike(value: string): string {
 
 export class LibraryStore {
   readonly #db: DatabaseSync;
+  readonly #stmts = new Map<string, StatementSync>();
   #closed = false;
 
   constructor(databasePath: string) {
@@ -144,7 +146,10 @@ export class LibraryStore {
     this.#db.exec(`
       PRAGMA journal_mode = WAL;
       PRAGMA foreign_keys = ON;
-      PRAGMA synchronous = FULL;
+      PRAGMA synchronous = NORMAL;
+      PRAGMA cache_size = -16000;
+      PRAGMA temp_store = MEMORY;
+      PRAGMA mmap_size = 67108864;
       CREATE TABLE IF NOT EXISTS books (
         id TEXT PRIMARY KEY,
         title TEXT NOT NULL,
@@ -216,6 +221,9 @@ export class LibraryStore {
         updated_at TEXT NOT NULL
       ) STRICT;
       CREATE INDEX IF NOT EXISTS annotations_book_page ON annotations(book_id, page ASC, created_at ASC);
+      CREATE INDEX IF NOT EXISTS books_published_added ON books(published, added_at DESC, id ASC);
+      CREATE INDEX IF NOT EXISTS books_collection_published ON books(collection, published);
+      CREATE INDEX IF NOT EXISTS reading_state_updated ON reading_state(updated_at DESC);
       CREATE VIRTUAL TABLE IF NOT EXISTS book_pages_fts USING fts5(
         book_id UNINDEXED,
         page UNINDEXED,
@@ -232,7 +240,13 @@ export class LibraryStore {
 
   #prepare(sql: string): StatementSync {
     if (this.#closed) throw new Error('Library database is closed');
-    return this.#db.prepare(sql);
+    let stmt = this.#stmts.get(sql);
+    if (stmt === undefined) {
+      stmt = this.#db.prepare(sql);
+      if (this.#stmts.size > 128) this.#stmts.clear();
+      this.#stmts.set(sql, stmt);
+    }
+    return stmt;
   }
 
   #transaction<T>(operation: () => T): T {
@@ -290,6 +304,13 @@ export class LibraryStore {
       clauses.push('b.collection = ?');
       parameters.push(query.collection);
     }
+    if (query.format !== '') {
+      clauses.push('v.format = ?');
+      parameters.push(query.format);
+    }
+    if (query.reading === 'active') {
+      clauses.push('rs.page IS NOT NULL');
+    }
     if (query.q !== '') {
       const pattern = `%${escapeLike(query.q)}%`;
       clauses.push(`(
@@ -299,10 +320,22 @@ export class LibraryStore {
       parameters.push(pattern, pattern, pattern, pattern, pattern);
     }
     const where = clauses.length === 0 ? '' : ` WHERE ${clauses.join(' AND ')}`;
-    const totalRow = this.#prepare(`SELECT COUNT(*) AS total FROM books b${where}`).get(...parameters) as SqlRow;
+    const totalRow = this.#prepare(`
+      SELECT COUNT(*) AS total
+        FROM books b
+        JOIN versions v ON v.id = b.current_version_id
+        LEFT JOIN reading_state rs ON rs.book_id = b.id${where}`)
+      .get(...parameters) as SqlRow;
     const offset = (query.page - 1) * query.pageSize;
+    const orderBy = query.sort === 'recent'
+      ? 'COALESCE(rs.updated_at, b.added_at) DESC, b.id ASC'
+      : query.sort === 'title'
+        ? 'b.title COLLATE NOCASE ASC, b.id ASC'
+        : query.sort === 'progress'
+          ? '(CASE WHEN rs.page IS NULL THEN -1.0 ELSE CAST(rs.page AS REAL) / MAX(1, v.page_count) END) DESC, COALESCE(rs.updated_at, b.added_at) DESC, b.id ASC'
+          : 'b.added_at DESC, b.id ASC';
     const rows = this.#prepare(`${BOOK_SELECT}${where}
-      ORDER BY b.added_at DESC, b.id ASC LIMIT ? OFFSET ?`)
+      ORDER BY ${orderBy} LIMIT ? OFFSET ?`)
       .all(...parameters, query.pageSize, offset) as SqlRow[];
 
     const collectionParameters: number[] = [];
@@ -899,6 +932,7 @@ export class LibraryStore {
   close(): void {
     if (this.#closed) return;
     this.#closed = true;
+    this.#stmts.clear();
     this.#db.close();
   }
 }

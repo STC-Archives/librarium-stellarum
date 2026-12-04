@@ -11,7 +11,7 @@ import { extname, resolve, sep } from 'node:path';
 import { pipeline } from 'node:stream/promises';
 import { promisify } from 'node:util';
 import { brotliCompress, constants as zlibConstants, gzip } from 'node:zlib';
-import type { BookQuery } from '../library-contract.ts';
+import type { BookQuery, BookSort, DocumentFormat } from '../library-contract.ts';
 import { LibraryError, LocalLibrary, MAX_UPLOAD_BYTES } from './library.ts';
 
 const brotliAsync = promisify(brotliCompress);
@@ -228,10 +228,25 @@ function bookQuery(url: URL): Required<BookQuery> {
   if (!['true', 'false', 'all'].includes(published)) {
     throw new LibraryError(400, 'published must be true, false, or all');
   }
+  const format = url.searchParams.get('format') ?? '';
+  if (!['', 'pdf', 'epub'].includes(format)) {
+    throw new LibraryError(400, 'format must be pdf or epub');
+  }
+  const reading = url.searchParams.get('reading') ?? '';
+  if (!['', 'active'].includes(reading)) {
+    throw new LibraryError(400, 'reading must be active');
+  }
+  const sort = url.searchParams.get('sort') ?? 'added';
+  if (!['added', 'recent', 'title', 'progress'].includes(sort)) {
+    throw new LibraryError(400, 'sort must be added, recent, title, or progress');
+  }
   return {
     q: (url.searchParams.get('q') ?? '').slice(0, 500),
     collection: (url.searchParams.get('collection') ?? '').slice(0, 200),
     published: published as Required<BookQuery>['published'],
+    format: format as '' | DocumentFormat,
+    reading: reading as '' | 'active',
+    sort: sort as BookSort,
     page: positiveInteger(url.searchParams.get('page'), 1),
     pageSize: positiveInteger(url.searchParams.get('pageSize'), 24, 720),
   };
