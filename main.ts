@@ -1,6 +1,6 @@
 import * as THREE from 'three';
 import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
-import { createSanctuaryScene, type InteractableKind } from './sanctuary-scene';
+import { createSanctuaryScene, type AmbiencePreset, type InteractableKind } from './sanctuary-scene';
 import { createFpsController } from './fps-controller';
 import { createPostStack } from './rigs/post-stack';
 import { createRenderLoop, type RenderLoop } from './render-loop';
@@ -14,7 +14,7 @@ import { createFloorRadar } from './floor-radar';
 import { createSpotlight, type SpotlightAction } from './spotlight';
 import type { createReader } from './reader';
 import type { createEpubReader } from './reader-epub';
-import type { LibraryBook } from './library-contract';
+import type { BookPage, LibraryBook } from './library-contract';
 import type { installLibraryPanel } from './library-panel';
 
 declare global {
@@ -79,7 +79,7 @@ function start() {
 
   let loop: RenderLoop | null = null;
   let paused = reducedMotion.matches;
-  let warm = false;
+  let ambience: AmbiencePreset = 'night';
   let reader: ReturnType<typeof createReader> | null = null;
   let epubReader: ReturnType<typeof createEpubReader> | null = null;
   let readerRequest = 0;
@@ -94,8 +94,12 @@ function start() {
   const promptEl = $('#fps-prompt');
   const promptText = $('#fps-prompt-text');
   const elevatorHud = $('#elevator-hud');
+  const hudContinueBtn = $<HTMLButtonElement>('#hud-continue-reading');
   const seatHud = $('#seat-hud');
   const seatHudLabel = $('#seat-hud-label');
+  const seatContinueBtn = $<HTMLButtonElement>('#seat-continue-reading');
+  const seatAmbienceBtn = $<HTMLButtonElement>('#seat-ambience');
+  let mostRecentBook: LibraryBook | null = null;
   const wayfinderBanner = $('#fps-wayfinder-banner');
   const wayfinderText = $('#fps-wayfinder-text');
   const radarWidget = $('#radar-widget');
@@ -196,6 +200,7 @@ function start() {
         camera.fov = 62;
         camera.updateProjectionMatrix();
         resize();
+        void syncPersonalBooks();
       },
     });
   }
@@ -216,6 +221,7 @@ function start() {
         camera.updateProjectionMatrix();
         loop?.setActive(!document.hidden);
         resize();
+        void syncPersonalBooks();
       },
     });
   }
@@ -353,11 +359,31 @@ function start() {
     }
   }
 
-  async function syncPersonalBooks(preloaded?: Promise<Awaited<ReturnType<LibraryClient['books']>> | null>) {
+  function syncContinueReadingUi(items: LibraryBook[]) {
+    const active = items
+      .filter(b => typeof b.readingPage === 'number' && b.readingPage >= 1)
+      .sort((a, b) => (b.readingUpdatedAt ?? '').localeCompare(a.readingUpdatedAt ?? ''));
+    mostRecentBook = active[0] ?? null;
+    if (mostRecentBook) {
+      const shortTitle = mostRecentBook.title.length > 10 ? `${mostRecentBook.title.slice(0, 9)}…` : mostRecentBook.title;
+      const unit = mostRecentBook.format === 'epub' ? `第 ${mostRecentBook.readingPage} 章` : `P.${mostRecentBook.readingPage}`;
+      hudContinueBtn.textContent = `继续《${shortTitle}》· ${unit}`;
+      hudContinueBtn.title = `继续上次阅读：《${mostRecentBook.title}》（${unit}）`;
+      hudContinueBtn.hidden = false;
+      seatContinueBtn.textContent = `继续读《${shortTitle}》(${unit})`;
+      seatContinueBtn.hidden = false;
+    } else {
+      hudContinueBtn.hidden = true;
+      seatContinueBtn.hidden = true;
+    }
+  }
+
+  async function syncPersonalBooks(preloaded?: Promise<BookPage | null>) {
     try {
       const page = preloaded ? await preloaded : await libraryClient.books({ published: 'true', page: 1, pageSize: 720 });
       if (!page) return;
       libraryBooksCache = page.items;
+      syncContinueReadingUi(page.items);
       world.populateLibraryBooks(page.items);
       invalidate();
     } catch {
@@ -449,20 +475,56 @@ function start() {
   $('#shortcuts-close').addEventListener('click', () => shortcutsDialog.close());
   shortcutsDialog.addEventListener('click', e => { if (e.target === shortcutsDialog) shortcutsDialog.close(); });
 
+  const AMBIENCE_ORDER: readonly AmbiencePreset[] = ['night', 'hearth', 'cosmos'];
+  const AMBIENCE_LABELS: Record<AmbiencePreset, string> = {
+    night: '星夜',
+    hearth: '暖炉',
+    cosmos: '深空',
+  };
+  function setAmbiencePreset(next: AmbiencePreset) {
+    ambience = next;
+    world.setAmbience(next);
+    lightingBtn.setAttribute('aria-pressed', String(next !== 'night'));
+    lightingBtn.textContent = `灯光：${AMBIENCE_LABELS[next]}`;
+    seatAmbienceBtn.textContent = `氛围：${AMBIENCE_LABELS[next]}`;
+    invalidate();
+  }
+  function cycleAmbience() {
+    const idx = AMBIENCE_ORDER.indexOf(ambience);
+    const next = AMBIENCE_ORDER[(idx + 1) % AMBIENCE_ORDER.length];
+    setAmbiencePreset(next);
+    announce(`阅读氛围已切换为：${AMBIENCE_LABELS[next]}`);
+  }
+
   function getSpotlightCommands(): SpotlightAction[] {
-    return [
+    const cmds: SpotlightAction[] = [];
+    if (mostRecentBook) {
+      const book = mostRecentBook;
+      cmds.push({
+        id: 'continue-reading',
+        group: '在读',
+        title: `继续上次阅读：《${book.title}》`,
+        subtitle: `${book.author || '个人藏书'} · 直达上次阅读位置`,
+        keywords: 'continue resume reading 继续 上次 在读',
+        run: () => readLibraryBook(book, null),
+      });
+    }
+    cmds.push(
       { id: 'f0', group: '楼层', title: '前往 1F 迎宾中庭', subtitle: '入口廊道、全息检索台与开放阅览区', keywords: '1f atrium lobby', run: () => { fps.teleportTo(0, FLOORS[0].y, 16.2, 0, 0.04); sfx.playSoftClick(); } },
       { id: 'f1', group: '楼层', title: '前往 2F 环形主书廊', subtitle: '15 组书架 720 册实体馆藏与跨廊天桥', keywords: '2f gallery shelves books', run: () => { fps.teleportTo(0, FLOORS[1].y, BUILDING.skybridge2F.z, 0, -0.05); sfx.playSoftClick(); } },
       { id: 'f2', group: '楼层', title: '前往 3F 穹顶观星静读区', subtitle: '全景星窗与独立静音阅读舱', keywords: '3f dome observatory stars', run: () => { fps.teleportTo(0, FLOORS[2].y, 14.5, 0, 0.02); sfx.playSoftClick(); } },
-      { id: 'lib', group: '书库', title: '打开我的书库工作台', subtitle: '筛选、排序、快速导入与全文检索 (Tab)', keywords: 'library catalog workbench', run: () => openLibrary() },
-      { id: 'light', group: '氛围', title: warm ? '切换至星夜冷光模式' : '切换至暖白阅读灯光', subtitle: '实时切换全局 HDR 环境与星核色温', keywords: 'lighting warm night theme', run: () => { lightingBtn.click(); } },
+      { id: 'lib', group: '书库', title: '打开我的书库工作台', subtitle: '筛选、排序、文件夹导入与全文检索 (Tab)', keywords: 'library catalog workbench', run: () => openLibrary() },
+      { id: 'amb-night', group: '氛围', title: '氛围预设：星夜（通透冷光）', subtitle: '清澈观星天光与清晰建筑明暗层次', keywords: 'lighting night starlight 星夜', run: () => setAmbiencePreset('night') },
+      { id: 'amb-hearth', group: '氛围', title: '氛围预设：暖炉（2700K 琥珀书房）', subtitle: '温润黄铜与胡桃木暖色漫反射', keywords: 'lighting warm hearth 暖炉 暖白', run: () => setAmbiencePreset('hearth') },
+      { id: 'amb-cosmos', group: '氛围', title: '氛围预设：深空（静谧观星舱）', subtitle: '压暗环境漫射，凸显穹顶星海与局部台灯', keywords: 'lighting cosmos dark space 深空', run: () => setAmbiencePreset('cosmos') },
       { id: 'q-perf', group: '画质', title: '画质：切换为流畅节能模式', subtitle: '关闭后处理与阴影，最大化帧率', keywords: 'quality performance fps fast', run: () => setQuality('performance') },
       { id: 'q-bal', group: '画质', title: '画质：切换为均衡模式', subtitle: '平衡泛光、实时阴影与响应速度', keywords: 'quality balanced default', run: () => setQuality('balanced') },
       { id: 'q-high', group: '画质', title: '画质：切换为高画质模式', subtitle: '4x MSAA 与高倍率像素渲染', keywords: 'quality high ultra', run: () => setQuality('high') },
       { id: 'radar', group: '界面', title: radar.visible ? '隐藏楼层平面雷达' : '显示楼层平面雷达', subtitle: '右下角建筑平面与朝向指示 (M)', keywords: 'radar minimap map', run: () => setRadarVisible(!radar.visible) },
       { id: 'perf', group: '监测', title: perfHudVisible ? '关闭实时性能监测' : '开启实时性能监测', subtitle: '显示 FPS / Draw Calls / Triangles (P)', keywords: 'perf stats fps telemetry', run: () => setPerfHudVisible(!perfHudVisible) },
       { id: 'keys', group: '帮助', title: '查看快捷键指南', subtitle: '漫游、电梯与双阅读器按键速查 (?)', keywords: 'help shortcuts keys', run: () => { if (!shortcutsDialog.open) shortcutsDialog.showModal(); } },
-    ];
+    );
+    return cmds;
   }
 
   spotlight = createSpotlight({
@@ -483,6 +545,9 @@ function start() {
   });
 
   // HUD Button Wiring
+  hudContinueBtn.addEventListener('click', () => {
+    if (mostRecentBook) void readLibraryBook(mostRecentBook, hudContinueBtn);
+  });
   $('#spotlight-toggle').addEventListener('click', () => spotlight?.open());
   $('#library-toggle').addEventListener('click', () => { void openLibrary(); });
   hudMenuToggle.addEventListener('click', () => setDrawerOpen(Boolean(hudDrawer.hidden)));
@@ -495,7 +560,10 @@ function start() {
   });
   $('#seat-stand').addEventListener('click', () => fps.standUp());
   $('#seat-open-library').addEventListener('click', () => { void openLibrary(); });
-
+  seatContinueBtn.addEventListener('click', () => {
+    if (mostRecentBook) void readLibraryBook(mostRecentBook, seatContinueBtn);
+  });
+  seatAmbienceBtn.addEventListener('click', cycleAmbience);
   for (const btn of document.querySelectorAll<HTMLButtonElement>('[data-teleport]')) {
     btn.addEventListener('click', () => {
       const target = btn.dataset.teleport;
@@ -524,13 +592,7 @@ function start() {
   }
 
   const lightingBtn = $<HTMLButtonElement>('#lighting');
-  lightingBtn.addEventListener('click', () => {
-    warm = !warm;
-    world.setWarm(warm);
-    lightingBtn.setAttribute('aria-pressed', String(warm));
-    lightingBtn.textContent = warm ? '灯光：暖白' : '灯光：星夜';
-    invalidate();
-  });
+  lightingBtn.addEventListener('click', cycleAmbience);
 
   const sfxBtn = $<HTMLButtonElement>('#sfx-toggle');
   const syncSfxButton = () => {

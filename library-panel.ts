@@ -19,12 +19,16 @@ export function installLibraryPanel({ onRead, onLocate, onLibraryChanged, onOpen
       <div>
         <p>PERSONAL ARCHIVE / READING WORKBENCH</p>
         <h2 id="library-title">我的书库 · 阅读工作台</h2>
-        <small>支持继续上次阅读、跨书正文 FTS5 检索、全库划线书摘汇总，或直接拖入 PDF/EPUB 快速入库。</small>
+        <small>支持继续上次阅读、跨书正文 FTS5 检索、全库划线书摘汇总，或直接拖入 PDF/EPUB 文件及文件夹自动归类上架。</small>
       </div>
       <div class="library-heading-actions">
         <label class="library-quick-upload" for="library-quick-file" title="上传 PDF 或 EPUB 并自动上架至 2F 书廊">
-          <span>+ 导入并上架</span>
+          <span>+ 导入文件</span>
           <input id="library-quick-file" type="file" accept="application/pdf,.pdf,application/epub+zip,.epub" multiple hidden />
+        </label>
+        <label class="library-quick-upload" for="library-quick-folder" title="选择文件夹批量导入 PDF/EPUB 并按目录名自动归入集合">
+          <span>+ 导入文件夹</span>
+          <input id="library-quick-folder" type="file" webkitdirectory multiple hidden />
         </label>
         <button id="library-export-md" type="button">导出全库书摘 ↓</button>
         <a href="admin.html">书库管理 ↗</a>
@@ -113,7 +117,7 @@ export function installLibraryPanel({ onRead, onLocate, onLibraryChanged, onOpen
   const next = panel.querySelector<HTMLButtonElement>('#library-next')!;
   const exportBtn = panel.querySelector<HTMLButtonElement>('#library-export-md')!;
   const quickFileInput = panel.querySelector<HTMLInputElement>('#library-quick-file')!;
-
+  const quickFolderInput = panel.querySelector<HTMLInputElement>('#library-quick-folder')!;
   let page = 1, total = 0, generation = 0, choosing = false, opened = false, uploading = false;
   let searchDebounce: number | undefined;
   const pageSize = 24;
@@ -132,17 +136,64 @@ export function installLibraryPanel({ onRead, onLocate, onLibraryChanged, onOpen
       ${shelfChip}`;
   }
 
-  async function quickImportFiles(files: FileList | File[]) {
-    const list = [...files].filter(f => /\.(?:pdf|epub)$/iu.test(f.name));
+  type QuickImportCandidate = { file: File; collectionHint?: string };
+
+  async function readDroppedEntries(dataTransfer: DataTransfer): Promise<QuickImportCandidate[]> {
+    const out: QuickImportCandidate[] = [];
+    const walkEntry = async (entry: FileSystemEntry, parentFolder: string): Promise<void> => {
+      if (entry.isFile) {
+        const { promise, resolve } = Promise.withResolvers<File | null>();
+        (entry as FileSystemFileEntry).file(resolve, () => resolve(null));
+        const file = await promise;
+        if (file && /\.(?:pdf|epub)$/iu.test(file.name)) {
+          out.push({ file, collectionHint: parentFolder || undefined });
+        }
+      } else if (entry.isDirectory) {
+        const reader = (entry as FileSystemDirectoryEntry).createReader();
+        const children: FileSystemEntry[] = [];
+        while (true) {
+          const { promise, resolve } = Promise.withResolvers<FileSystemEntry[]>();
+          reader.readEntries(resolve, () => resolve([]));
+          const batch = await promise;
+          if (batch.length === 0) break;
+          children.push(...batch);
+        }
+        const nextFolder = parentFolder || entry.name;
+        for (const child of children) await walkEntry(child, nextFolder);
+      }
+    };
+
+    const items = [...(dataTransfer.items ?? [])];
+    const entries = items.map(it => it.webkitGetAsEntry?.()).filter((e): e is FileSystemEntry => Boolean(e));
+    if (entries.length > 0) {
+      for (const entry of entries) await walkEntry(entry, entry.isDirectory ? entry.name : '');
+      if (out.length > 0) return out;
+    }
+    return [...dataTransfer.files]
+      .filter(f => /\.(?:pdf|epub)$/iu.test(f.name))
+      .map(file => ({ file }));
+  }
+
+  function candidatesFromFileList(files: FileList | File[]): QuickImportCandidate[] {
+    return [...files]
+      .filter(f => /\.(?:pdf|epub)$/iu.test(f.name))
+      .map(file => {
+        const rel = (file as File & { webkitRelativePath?: string }).webkitRelativePath || '';
+        const topFolder = rel.includes('/') ? rel.split('/')[0]?.trim() : '';
+        return { file, collectionHint: topFolder || undefined };
+      });
+  }
+
+  async function quickImportCandidates(list: QuickImportCandidate[]) {
     if (list.length === 0) {
-      message('请拖入或选择 .pdf 或 .epub 格式的书籍文件。', true);
+      message('请拖入或选择包含 .pdf / .epub 的文件或文件夹。', true);
       return;
     }
     if (uploading) return;
     uploading = true;
     let imported = 0;
     try {
-      for (const file of list) {
+      for (const { file, collectionHint } of list) {
         message(`正在上传《${file.name}》…`);
         const created = await client.createImport({ filename: file.name, bytes: file.size });
         await client.upload(created.id, file, frac => {
@@ -152,11 +203,16 @@ export function installLibraryPanel({ onRead, onLocate, onLibraryChanged, onOpen
         const deadline = Date.now() + 90_000;
         let current = await client.importJob(created.id);
         while ((current.status === 'queued' || current.status === 'processing') && Date.now() < deadline) {
-          await new Promise(r => setTimeout(r, 250));
+          const { promise: waitTick, resolve: doneTick } = Promise.withResolvers<void>();
+          setTimeout(doneTick, 250);
+          await waitTick;
           current = await client.importJob(created.id);
         }
         if (current.status === 'ready' && current.bookId) {
-          await client.updateBook(current.bookId, { published: true });
+          await client.updateBook(current.bookId, {
+            published: true,
+            ...(collectionHint ? { collection: collectionHint } : {}),
+          });
           imported += 1;
         } else if (current.status === 'duplicate') {
           message(`《${file.name}》已存在于本地书库中。`);
@@ -168,13 +224,14 @@ export function installLibraryPanel({ onRead, onLocate, onLibraryChanged, onOpen
         onLibraryChanged?.();
         page = 1;
         await load();
-        message(`已成功导入并上架 ${imported} 本新书至 2F 书廊！`);
+        message(`已成功导入并自动归类上架 ${imported} 本新书至 2F 书廊！`);
       }
     } catch (error) {
       message(error instanceof Error ? error.message : '快速导入失败，请检查本地书库服务。', true);
     } finally {
       uploading = false;
       quickFileInput.value = '';
+      quickFolderInput.value = '';
     }
   }
 
@@ -497,7 +554,10 @@ export function installLibraryPanel({ onRead, onLocate, onLibraryChanged, onOpen
   colorSelect.addEventListener('change', () => { page = 1; void load(); });
   collection.addEventListener('change', () => { page = 1; void load(); });
   quickFileInput.addEventListener('change', () => {
-    if (quickFileInput.files?.length) void quickImportFiles(quickFileInput.files);
+    if (quickFileInput.files?.length) void quickImportCandidates(candidatesFromFileList(quickFileInput.files));
+  });
+  quickFolderInput.addEventListener('change', () => {
+    if (quickFolderInput.files?.length) void quickImportCandidates(candidatesFromFileList(quickFolderInput.files));
   });
   panel.addEventListener('dragover', e => {
     if (e.dataTransfer?.types.includes('Files')) {
@@ -510,9 +570,9 @@ export function installLibraryPanel({ onRead, onLocate, onLibraryChanged, onOpen
   });
   panel.addEventListener('drop', e => {
     delete panel.dataset.dragover;
-    if (e.dataTransfer?.files?.length) {
+    if (e.dataTransfer) {
       e.preventDefault();
-      void quickImportFiles(e.dataTransfer.files);
+      void readDroppedEntries(e.dataTransfer).then(list => quickImportCandidates(list));
     }
   });
   previous.addEventListener('click', () => { --page; void load(); });

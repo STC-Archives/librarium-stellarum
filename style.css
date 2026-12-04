@@ -173,6 +173,16 @@ button:focus-visible, a:focus-visible, canvas:focus-visible, select:focus-visibl
   color: var(--cyan);
   background: rgba(18, 43, 54, 0.9);
 }
+.hud-actions #hud-continue-reading, .seat-hud #seat-continue-reading {
+  border-color: rgba(235, 189, 114, 0.55);
+  background: rgba(38, 28, 16, 0.82);
+  color: #f6dca8;
+}
+.hud-actions #hud-continue-reading:hover, .seat-hud #seat-continue-reading:hover {
+  border-color: rgba(246, 206, 132, 0.88);
+  background: rgba(56, 40, 20, 0.92);
+  color: #ffe9be;
+}
 
 /* On-Demand Space Control Drawer */
 .hud-drawer {

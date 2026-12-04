@@ -34,6 +34,7 @@
           </div>
         </div>
         <div class="hud-actions">
+          <button id="hud-continue-reading" type="button" hidden title="一键继续上次阅读"></button>
           <button id="spotlight-toggle" type="button" title="快速搜索书籍、全文与空间指令（Ctrl+K 或 /）">快搜 <kbd>⌘K</kbd></button>
           <button id="library-toggle" type="button" aria-haspopup="dialog" aria-controls="library-panel" aria-expanded="false">我的书库 <kbd>Tab</kbd></button>
           <button id="hud-menu-toggle" type="button" aria-controls="hud-drawer" aria-expanded="false">楼层 · 设置</button>
@@ -135,7 +136,9 @@
       <!-- Seated reading HUD shown only when sitting at a desk -->
       <div id="seat-hud" class="seat-hud" hidden>
         <span id="seat-hud-label">正在入座静读</span>
+        <button id="seat-continue-reading" type="button" hidden>继续上次阅读</button>
         <button id="seat-open-library" type="button">选一本书来读</button>
+        <button id="seat-ambience" type="button">氛围：星夜</button>
         <button id="seat-stand" type="button">起身 (E / Esc)</button>
       </div>
 

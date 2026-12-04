@@ -24,6 +24,7 @@ export type InteractableKind =
   | { kind: 'elevator-call'; floor: FloorIndex; label: string }
   | { kind: 'elevator-floor'; targetFloor: FloorIndex; label: string }
   | { kind: 'kiosk'; label: string; floor: FloorIndex };
+export type AmbiencePreset = 'night' | 'hearth' | 'cosmos';
 
 type DeskBookEntry = {
   slotId: string;
@@ -130,7 +131,7 @@ function paintNameplateAtlas(
  * (16 columns x 8 rows, 64x256 per spine), cutting 720-book texture count from 1,440 to 1.
  */
 function buildSpineAtlas(
-  entries: Array<{ title: string; author: string; accent: string; bg: string }>,
+  entries: Array<{ title: string; author: string; accent: string; bg: string; progress?: number; notes?: number }>,
 ): { texture: THREE.CanvasTexture; uvRects: Float32Array } {
   const cols = 16;
   const rows = 8;
@@ -163,6 +164,24 @@ function buildSpineAtlas(
     ctx.fillStyle = item.accent;
     ctx.fillRect(ox + 5, oy + 16, cellW - 10, 6);
     ctx.fillRect(ox + 5, oy + cellH - 22, cellW - 10, 6);
+
+    // Living personal imprint: golden bottom progress ribbon + luminous annotation pips
+    const prog = THREE.MathUtils.clamp(item.progress ?? 0, 0, 1);
+    if (prog > 0) {
+      ctx.fillStyle = 'rgba(0,0,0,0.35)';
+      ctx.fillRect(ox + 7, oy + cellH - 13, cellW - 14, 5);
+      ctx.fillStyle = prog >= 0.98 ? '#7ce8c2' : '#f4c26b';
+      ctx.fillRect(ox + 7, oy + cellH - 13, Math.max(4, Math.round((cellW - 14) * prog)), 5);
+    }
+    const noteCount = Math.min(5, Math.max(0, item.notes ?? 0));
+    if (noteCount > 0) {
+      ctx.fillStyle = '#ffe29a';
+      for (let d = 0; d < noteCount; d++) {
+        ctx.beginPath();
+        ctx.arc(ox + 12 + d * 10, oy + 9, 2.6, 0, TAU);
+        ctx.fill();
+      }
+    }
 
     ctx.save();
     ctx.translate(ox + cellW / 2, oy + cellH / 2);
@@ -371,7 +390,7 @@ export function createSanctuaryScene({ renderer }: { renderer: THREE.WebGLRender
   const assets = createAssetPipeline(renderer);
   resources.add(assets);
 
-  let envWarm = false;
+  let currentAmbience: AmbiencePreset = 'night';
   let sceneDisposed = false;
   let nightEnv: THREE.Texture | null = null;
   let warmEnv: THREE.Texture | null = null;
@@ -399,9 +418,9 @@ export function createSanctuaryScene({ renderer }: { renderer: THREE.WebGLRender
       if (sceneDisposed) return;
       if (loaded) {
         nightEnv = loaded.texture;
-        if (!envWarm) {
+        if (currentAmbience !== 'hearth') {
           scene.environment = nightEnv;
-          scene.environmentIntensity = 0.85;
+          scene.environmentIntensity = currentAmbience === 'cosmos' ? 0.56 : 0.80;
           onAssetReady?.();
         }
       } else if (!scene.environment) {
@@ -1542,6 +1561,8 @@ export function createSanctuaryScene({ renderer }: { renderer: THREE.WebGLRender
       author: string;
       accent: string;
       bg: string;
+      progress?: number;
+      notes?: number;
       book?: LibraryBook;
       exhibit?: ExhibitRecord;
       interactable: InteractableKind;
@@ -1763,6 +1784,8 @@ export function createSanctuaryScene({ renderer }: { renderer: THREE.WebGLRender
           author: book.author,
           accent,
           bg,
+          progress: book.readingPage && book.pageCount > 0 ? book.readingPage / book.pageCount : 0,
+          notes: book.annotationCount ?? 0,
           book,
           interactable,
           worldPos,
@@ -1899,30 +1922,70 @@ export function createSanctuaryScene({ renderer }: { renderer: THREE.WebGLRender
     return (hit.object.userData.interactable as InteractableKind | undefined) ?? null;
   }
 
-  function setWarm(warm: boolean) {
-    envWarm = warm;
+  function setAmbience(preset: AmbiencePreset) {
+    currentAmbience = preset;
+    const warm = preset === 'hearth';
     if (warm && !warmEnv && !warmEnvLoading) {
       warmEnvLoading = true;
       void assets.loadEnvironment('assets/env/stellar-warm.hdr').then(loaded => {
         if (!loaded) return;
         warmEnv = loaded.texture;
-        if (envWarm) {
+        if (currentAmbience === 'hearth') {
           scene.environment = warmEnv;
-          scene.environmentIntensity = 0.92;
+          scene.environmentIntensity = 0.88;
           onAssetReady?.();
         }
       });
     }
     const preferred = warm ? warmEnv : nightEnv;
     scene.environment = preferred ?? (fallbackEnv ? fallbackEnv.texture : null);
-    scene.environmentIntensity = preferred ? (warm ? 0.88 : 0.80) : 0.60;
-    hemi.color.set(warm ? '#f4cfa8' : '#a8d0ee');
-    hemi.groundColor.set(warm ? '#2c221b' : '#182028');
-    keyLight.color.set(warm ? '#ffdfb0' : '#f4f7fc');
-    keyLight.intensity = warm ? 3.1 : 3.25;
-    warmAtriumLight.intensity = warm ? 95 : 75;
-    coreGlowLight.color.set(warm ? '#f0be7a' : '#5ce0dc');
-    matCyanLed.emissive.set(warm ? '#eab974' : '#4dd4ce');
+    if (preset === 'hearth') {
+      scene.background = new THREE.Color('#090705');
+      (scene.fog as THREE.FogExp2).color.set('#0b0806');
+      scene.environmentIntensity = preferred ? 0.88 : 0.60;
+      hemi.color.set('#f4cfa8');
+      hemi.groundColor.set('#2c221b');
+      hemi.intensity = 0.62;
+      keyLight.color.set('#ffdfb0');
+      keyLight.intensity = 3.1;
+      warmAtriumLight.intensity = 105;
+      coreGlowLight.color.set('#f0be7a');
+      coreGlowLight.intensity = 62;
+      matCyanLed.emissive.set('#eab974');
+      starField.material.opacity = 0.72;
+    } else if (preset === 'cosmos') {
+      scene.background = new THREE.Color('#02040a');
+      (scene.fog as THREE.FogExp2).color.set('#03060d');
+      scene.environmentIntensity = preferred ? 0.56 : 0.45;
+      hemi.color.set('#7aaee0');
+      hemi.groundColor.set('#0e141c');
+      hemi.intensity = 0.36;
+      keyLight.color.set('#c6dcf6');
+      keyLight.intensity = 2.25;
+      warmAtriumLight.intensity = 92;
+      coreGlowLight.color.set('#4ad8e8');
+      coreGlowLight.intensity = 72;
+      matCyanLed.emissive.set('#44d8e4');
+      starField.material.opacity = 1.0;
+    } else {
+      scene.background = new THREE.Color('#04080e');
+      (scene.fog as THREE.FogExp2).color.set('#050a10');
+      scene.environmentIntensity = preferred ? 0.80 : 0.60;
+      hemi.color.set('#a8d0ee');
+      hemi.groundColor.set('#182028');
+      hemi.intensity = 0.58;
+      keyLight.color.set('#f4f7fc');
+      keyLight.intensity = 3.25;
+      warmAtriumLight.intensity = 75;
+      coreGlowLight.color.set('#5ce0dc');
+      coreGlowLight.intensity = 58;
+      matCyanLed.emissive.set('#4dd4ce');
+      starField.material.opacity = 0.88;
+    }
+  }
+
+  function setWarm(warm: boolean) {
+    setAmbience(warm ? 'hearth' : 'night');
   }
 
   function setShadowsEnabled(enabled: boolean) {
@@ -2011,6 +2074,7 @@ export function createSanctuaryScene({ renderer }: { renderer: THREE.WebGLRender
     getShelfCapacity() { return shelfAnchors.length * 48; },
     populateLibraryBooks,
     getBookLocation(bookId: string) { return bookSlotMap.get(bookId) ?? null; },
+    setAmbience,
     setWarm,
     setShadowsEnabled,
     update,
