@@ -4,6 +4,9 @@ export type ProceduralMaterialMaps = {
   stoneColor: THREE.CanvasTexture;
   stoneBump: THREE.CanvasTexture;
   stoneRoughness: THREE.CanvasTexture;
+  wallColor: THREE.CanvasTexture;
+  wallBump: THREE.CanvasTexture;
+  wallRoughness: THREE.CanvasTexture;
   brushedMetalBump: THREE.CanvasTexture;
   brushedMetalRoughness: THREE.CanvasTexture;
   brassBump: THREE.CanvasTexture;
@@ -36,12 +39,46 @@ function tileTexture(
   return texture;
 }
 
+function smoothNoise2D(x: number, y: number, period: number, seed: number): number {
+  const xi = Math.floor(x);
+  const yi = Math.floor(y);
+  const xf = x - xi;
+  const yf = y - yi;
+  const u = xf * xf * (3 - 2 * xf);
+  const v = yf * yf * (3 - 2 * yf);
+  const hash = (ix: number, iy: number) => {
+    const wx = ((ix % period) + period) % period;
+    const wy = ((iy % period) + period) % period;
+    let h = Math.imul(wx * 374761393 + wy * 668265263 + seed * 1442695041, 1274126177) >>> 0;
+    h = ((h ^ (h >>> 16)) * 2246822519) >>> 0;
+    return ((h ^ (h >>> 13)) >>> 0) / 4294967295;
+  };
+  const a = hash(xi, yi);
+  const b = hash(xi + 1, yi);
+  const c = hash(xi, yi + 1);
+  const d = hash(xi + 1, yi + 1);
+  return (a + (b - a) * u) + ((c + (d - c) * u) - (a + (b - a) * u)) * v;
+}
+
+function tileableFbm(u: number, v: number, baseFreq: number, seed: number): number {
+  let val = 0;
+  let amp = 0.55;
+  let freq = baseFreq;
+  for (let o = 0; o < 3; o++) {
+    val += smoothNoise2D(u * freq, v * freq, freq, seed + o * 97) * amp;
+    freq *= 2;
+    amp *= 0.45;
+  }
+  return val;
+}
+
 export function createProceduralMaps(maxAnisotropy: number): ProceduralMaterialMaps {
   const rand = makeSeededRandom(4219);
   const owned: THREE.CanvasTexture[] = [];
 
-  // Stone deck: direct ImageData pixel fill avoids thousands of per-grain Canvas2D draw calls.
-  const stoneSize = 256;
+  // 1. Honed Architectural Slate-Terrazzo Stone (512x512, 2x2 large slabs with subtle mineral veining).
+  // Designed for repeat (1, 1) with world-space UVs (1 UV unit = ~3.6m -> 1.8m architectural slabs).
+  const stoneSize = 512;
   const stoneColorCanvas = document.createElement('canvas');
   const stoneBumpCanvas = document.createElement('canvas');
   const stoneRoughCanvas = document.createElement('canvas');
@@ -59,39 +96,49 @@ export function createProceduralMaps(maxAnisotropy: number): ProceduralMaterialM
   const bData = bumpImg.data;
   const rData = roughImg.data;
 
-  const tiles = 4;
+  const tiles = 2;
   const tileStep = stoneSize / tiles;
-  const tileShades = new Int16Array(tiles * tiles);
-  const tileRoughs = new Uint8Array(tiles * tiles);
-  for (let i = 0; i < tiles * tiles; i++) {
-    tileShades[i] = Math.floor((rand() - 0.5) * 14);
-    tileRoughs[i] = Math.floor(124 + rand() * 44);
-  }
+  const tileTone = [-4, 3, 2, -3];
+  const tileRough = [174, 184, 178, 188];
 
   for (let y = 0; y < stoneSize; y++) {
+    const v = y / stoneSize;
     const ty = (y / tileStep) | 0;
     const localY = y - ty * tileStep;
     const jointY = localY <= 1 || localY >= tileStep - 1;
+    const chamferY = !jointY && (localY === 2 || localY === tileStep - 2);
     for (let x = 0; x < stoneSize; x++) {
+      const u = x / stoneSize;
       const tx = (x / tileStep) | 0;
       const localX = x - tx * tileStep;
       const joint = jointY || localX <= 1 || localX >= tileStep - 1;
+      const chamfer = !joint && (chamferY || localX === 2 || localX === tileStep - 2);
       const off = (y * stoneSize + x) * 4;
+
       if (joint) {
-        cData[off] = 10; cData[off + 1] = 20; cData[off + 2] = 28; cData[off + 3] = 255;
-        bData[off] = bData[off + 1] = bData[off + 2] = 50; bData[off + 3] = 255;
-        rData[off] = rData[off + 1] = rData[off + 2] = 200; rData[off + 3] = 255;
+        // Fine dark recessed joint with subtle warm mineral grout
+        cData[off] = 20; cData[off + 1] = 28; cData[off + 2] = 36; cData[off + 3] = 255;
+        bData[off] = bData[off + 1] = bData[off + 2] = 70; bData[off + 3] = 255;
+        rData[off] = rData[off + 1] = rData[off + 2] = 225; rData[off + 3] = 255;
       } else {
         const ti = ty * tiles + tx;
-        const shade = tileShades[ti];
-        const grain = ((rand() - 0.5) * 10) | 0;
-        cData[off] = Math.max(0, Math.min(255, 23 + shade + grain));
-        cData[off + 1] = Math.max(0, Math.min(255, 42 + shade + grain));
-        cData[off + 2] = Math.max(0, Math.min(255, 53 + shade + grain));
+        const fbm = tileableFbm(u + ti * 0.17, v + ti * 0.23, 6, 311);
+        const veinCoord = (u * 3.0 + v * 2.0 + fbm * 1.45) * Math.PI * 2;
+        const vein = Math.pow(Math.max(0, 1.0 - Math.abs(Math.sin(veinCoord)) * 5.5), 2.0);
+        const micro = (rand() - 0.5) * 3.5;
+        const shade = tileTone[ti] + (fbm - 0.5) * 18 + vein * 14 + micro - (chamfer ? 6 : 0);
+
+        // Honed slate-limestone base (balanced mid-dark albedo, never pitch black, never chalky)
+        cData[off] = Math.max(0, Math.min(255, (52 + shade * 0.9) | 0));
+        cData[off + 1] = Math.max(0, Math.min(255, (68 + shade) | 0));
+        cData[off + 2] = Math.max(0, Math.min(255, (82 + shade * 1.05) | 0));
         cData[off + 3] = 255;
-        const bVal = Math.max(0, Math.min(255, 136 + grain * 3));
+
+        const bVal = Math.max(0, Math.min(255, (132 + (fbm - 0.5) * 28 - vein * 12 - (chamfer ? 22 : 0)) | 0));
         bData[off] = bData[off + 1] = bData[off + 2] = bVal; bData[off + 3] = 255;
-        const rVal = Math.max(0, Math.min(255, tileRoughs[ti] + grain * 2));
+
+        // Calibrated honed roughness (0.66..0.78 -> soft architectural sheen, no blinding mirror streaks)
+        const rVal = Math.max(0, Math.min(255, (tileRough[ti] + (0.5 - fbm) * 26 - vein * 16) | 0));
         rData[off] = rData[off + 1] = rData[off + 2] = rVal; rData[off + 3] = 255;
       }
     }
@@ -100,8 +147,51 @@ export function createProceduralMaps(maxAnisotropy: number): ProceduralMaterialM
   bumpCtx.putImageData(bumpImg, 0, 0);
   roughCtx.putImageData(roughImg, 0, 0);
 
-  // Brushed architectural metal: single-pass horizontal scanline ImageData.
-  const metalSize = 128;
+  // 2. Architectural Fluted Acoustic Slate Wall (256x256, vertical micro-reeding + matte mineral plaster).
+  const wallSize = 256;
+  const wallColorCanvas = document.createElement('canvas');
+  const wallBumpCanvas = document.createElement('canvas');
+  const wallRoughCanvas = document.createElement('canvas');
+  wallColorCanvas.width = wallBumpCanvas.width = wallRoughCanvas.width = wallSize;
+  wallColorCanvas.height = wallBumpCanvas.height = wallRoughCanvas.height = wallSize;
+  const wcCtx = wallColorCanvas.getContext('2d')!;
+  const wbCtx = wallBumpCanvas.getContext('2d')!;
+  const wrCtx = wallRoughCanvas.getContext('2d')!;
+  const wcImg = wcCtx.createImageData(wallSize, wallSize);
+  const wbImg = wbCtx.createImageData(wallSize, wallSize);
+  const wrImg = wrCtx.createImageData(wallSize, wallSize);
+
+  for (let y = 0; y < wallSize; y++) {
+    const v = y / wallSize;
+    const panelSeam = y <= 1 || y >= wallSize - 1;
+    for (let x = 0; x < wallSize; x++) {
+      const u = x / wallSize;
+      const off = (y * wallSize + x) * 4;
+      // 8 architectural vertical flutes per repeat
+      const flutePhase = (u * 8) % 1;
+      const flute = Math.sin(flutePhase * Math.PI);
+      const groove = flutePhase < 0.08 || flutePhase > 0.92;
+      const plaster = (tileableFbm(u, v, 8, 709) - 0.5) * 10;
+      const tone = panelSeam ? -14 : groove ? -10 : (flute - 0.5) * 12 + plaster;
+
+      wcImg.data[off] = Math.max(0, Math.min(255, (44 + tone * 0.85) | 0));
+      wcImg.data[off + 1] = Math.max(0, Math.min(255, (58 + tone) | 0));
+      wcImg.data[off + 2] = Math.max(0, Math.min(255, (72 + tone * 1.05) | 0));
+      wcImg.data[off + 3] = 255;
+
+      const bv = panelSeam ? 60 : groove ? 82 : Math.max(0, Math.min(255, (110 + flute * 72 + plaster) | 0));
+      wbImg.data[off] = wbImg.data[off + 1] = wbImg.data[off + 2] = bv; wbImg.data[off + 3] = 255;
+
+      const rv = groove || panelSeam ? 225 : Math.max(0, Math.min(255, (186 - flute * 22 + plaster) | 0));
+      wrImg.data[off] = wrImg.data[off + 1] = wrImg.data[off + 2] = rv; wrImg.data[off + 3] = 255;
+    }
+  }
+  wcCtx.putImageData(wcImg, 0, 0);
+  wbCtx.putImageData(wbImg, 0, 0);
+  wrCtx.putImageData(wrImg, 0, 0);
+
+  // 3. Brushed architectural metal: smooth directional hairline polish (256x256).
+  const metalSize = 256;
   const metalBumpCanvas = document.createElement('canvas');
   const metalRoughCanvas = document.createElement('canvas');
   metalBumpCanvas.width = metalRoughCanvas.width = metalSize;
@@ -111,13 +201,15 @@ export function createProceduralMaps(maxAnisotropy: number): ProceduralMaterialM
   const mbImg = mbCtx.createImageData(metalSize, metalSize);
   const mrImg = mrCtx.createImageData(metalSize, metalSize);
   for (let y = 0; y < metalSize; y++) {
-    const baseB = (112 + rand() * 34) | 0;
-    const baseR = (96 + rand() * 48) | 0;
+    const rowBrush = (rand() - 0.5) * 20;
+    const baseB = 128 + rowBrush;
+    const baseR = 132 + rowBrush * 1.2;
     for (let x = 0; x < metalSize; x++) {
-      const streak = ((rand() - 0.5) * 14) | 0;
+      const wave = Math.sin((x / metalSize) * Math.PI * 2 + y * 0.13) * 4;
+      const micro = (rand() - 0.5) * 5;
       const off = (y * metalSize + x) * 4;
-      const bv = Math.max(0, Math.min(255, baseB + streak));
-      const rv = Math.max(0, Math.min(255, baseR + streak));
+      const bv = Math.max(0, Math.min(255, (baseB + wave + micro) | 0));
+      const rv = Math.max(0, Math.min(255, (baseR - wave + micro) | 0));
       mbImg.data[off] = mbImg.data[off + 1] = mbImg.data[off + 2] = bv; mbImg.data[off + 3] = 255;
       mrImg.data[off] = mrImg.data[off + 1] = mrImg.data[off + 2] = rv; mrImg.data[off + 3] = 255;
     }
@@ -125,21 +217,22 @@ export function createProceduralMaps(maxAnisotropy: number): ProceduralMaterialM
   mbCtx.putImageData(mbImg, 0, 0);
   mrCtx.putImageData(mrImg, 0, 0);
 
-  // Satin brass bump: finer horizontal polish lines.
+  // 4. Satin brass bump: fine directional satin polish lines.
   const brassCanvas = document.createElement('canvas');
-  brassCanvas.width = brassCanvas.height = 64;
+  brassCanvas.width = brassCanvas.height = 128;
   const brassCtx = brassCanvas.getContext('2d')!;
-  const brassImg = brassCtx.createImageData(64, 64);
-  for (let y = 0; y < 64; y++) {
-    const v = (118 + rand() * 22) | 0;
-    for (let x = 0; x < 64; x++) {
-      const off = (y * 64 + x) * 4;
-      brassImg.data[off] = brassImg.data[off + 1] = brassImg.data[off + 2] = v; brassImg.data[off + 3] = 255;
+  const brassImg = brassCtx.createImageData(128, 128);
+  for (let y = 0; y < 128; y++) {
+    const v = (120 + rand() * 16) | 0;
+    for (let x = 0; x < 128; x++) {
+      const off = (y * 128 + x) * 4;
+      const m = Math.max(0, Math.min(255, v + (((rand() - 0.5) * 4) | 0)));
+      brassImg.data[off] = brassImg.data[off + 1] = brassImg.data[off + 2] = m; brassImg.data[off + 3] = 255;
     }
   }
   brassCtx.putImageData(brassImg, 0, 0);
 
-  // Woven bookbinding cloth bump.
+  // 5. Woven bookbinding cloth bump.
   const clothCanvas = document.createElement('canvas');
   clothCanvas.width = clothCanvas.height = 64;
   const clothCtx = clothCanvas.getContext('2d')!;
@@ -147,25 +240,35 @@ export function createProceduralMaps(maxAnisotropy: number): ProceduralMaterialM
   for (let y = 0; y < 64; y++) {
     for (let x = 0; x < 64; x++) {
       const off = (y * 64 + x) * 4;
-      const v = 124 + (y % 4 === 0 ? 18 : -10) + (x % 4 === 0 ? 14 : -8);
+      const v = 124 + (y % 4 === 0 ? 16 : -8) + (x % 4 === 0 ? 12 : -6);
       clothImg.data[off] = clothImg.data[off + 1] = clothImg.data[off + 2] = v; clothImg.data[off + 3] = 255;
     }
   }
   clothCtx.putImageData(clothImg, 0, 0);
 
-  const stoneColor = tileTexture(stoneColorCanvas, 18, 18, maxAnisotropy, true);
-  const stoneBump = tileTexture(stoneBumpCanvas, 18, 18, maxAnisotropy);
-  const stoneRoughness = tileTexture(stoneRoughCanvas, 18, 18, maxAnisotropy);
-  const brushedMetalBump = tileTexture(metalBumpCanvas, 4, 4, maxAnisotropy);
-  const brushedMetalRoughness = tileTexture(metalRoughCanvas, 4, 4, maxAnisotropy);
+  const stoneColor = tileTexture(stoneColorCanvas, 1, 1, maxAnisotropy, true);
+  const stoneBump = tileTexture(stoneBumpCanvas, 1, 1, maxAnisotropy);
+  const stoneRoughness = tileTexture(stoneRoughCanvas, 1, 1, maxAnisotropy);
+  const wallColor = tileTexture(wallColorCanvas, 24, 3, maxAnisotropy, true);
+  const wallBump = tileTexture(wallBumpCanvas, 24, 3, maxAnisotropy);
+  const wallRoughness = tileTexture(wallRoughCanvas, 24, 3, maxAnisotropy);
+  const brushedMetalBump = tileTexture(metalBumpCanvas, 3, 3, maxAnisotropy);
+  const brushedMetalRoughness = tileTexture(metalRoughCanvas, 3, 3, maxAnisotropy);
   const brassBump = tileTexture(brassCanvas, 3, 3, maxAnisotropy);
   const clothBump = tileTexture(clothCanvas, 4, 4, maxAnisotropy);
-  owned.push(stoneColor, stoneBump, stoneRoughness, brushedMetalBump, brushedMetalRoughness, brassBump, clothBump);
+  owned.push(
+    stoneColor, stoneBump, stoneRoughness,
+    wallColor, wallBump, wallRoughness,
+    brushedMetalBump, brushedMetalRoughness, brassBump, clothBump,
+  );
 
   return {
     stoneColor,
     stoneBump,
     stoneRoughness,
+    wallColor,
+    wallBump,
+    wallRoughness,
     brushedMetalBump,
     brushedMetalRoughness,
     brassBump,

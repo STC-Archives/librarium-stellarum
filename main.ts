@@ -49,8 +49,8 @@ function start() {
 
   const renderer = new THREE.WebGLRenderer({ canvas, antialias: false, powerPreference: 'high-performance' });
   renderer.outputColorSpace = THREE.SRGBColorSpace;
-  renderer.toneMapping = THREE.ACESFilmicToneMapping;
-  renderer.toneMappingExposure = 1.08;
+  renderer.toneMapping = THREE.AgXToneMapping;
+  renderer.toneMappingExposure = 1.02;
   renderer.shadowMap.enabled = quality !== 'performance';
   renderer.shadowMap.type = THREE.PCFSoftShadowMap;
   renderer.setPixelRatio(Math.min(devicePixelRatio, quality === 'high' ? 2 : quality === 'balanced' ? 1.5 : 1));
@@ -69,9 +69,9 @@ function start() {
     scene: world.scene,
     camera,
     multisampling: preset === 'high' ? 4 : 0,
-    bloom: { threshold: 1.35, strength: 0.42, radius: 0.55, resolutionScale: preset === 'high' ? 0.75 : 0.5 },
-    vignette: 0.16,
-    toneMapping: { mode: 'ACESFilmic', exposure: 1.08 },
+    bloom: { threshold: 1.15, strength: 0.34, radius: 0.52, resolutionScale: preset === 'high' ? 0.75 : 0.5 },
+    vignette: 0.18,
+    toneMapping: { mode: 'AgX', exposure: 1.02 },
   });
   let post = buildPostStack(quality);
   let lastFrameDraws = 0;

@@ -2,7 +2,7 @@ import * as THREE from 'three';
 import { RoomEnvironment } from 'three/addons/environments/RoomEnvironment.js';
 import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js';
 import { createAssetPipeline } from './assets-loader';
-import { createProceduralMaps } from './procedural-textures';
+import { createProceduralMaps, type ProceduralMaterialMaps } from './procedural-textures';
 import {
   BOOKSHELVES,
   BUILDING,
@@ -251,6 +251,14 @@ function buildFloorSlabGeometry(
   const geo = new THREE.ExtrudeGeometry(shape, { depth: thickness, bevelEnabled: false, steps: 1 });
   geo.rotateX(-Math.PI / 2);
   geo.translate(0, -thickness, 0);
+  // ExtrudeGeometry uses raw world coordinates for top/bottom UVs; scale to ~3.6m per tile repeat.
+  const uvAttr = geo.attributes.uv;
+  if (uvAttr) {
+    for (let i = 0; i < uvAttr.count; i++) {
+      uvAttr.setXY(i, uvAttr.getX(i) * 0.28, uvAttr.getY(i) * 0.28);
+    }
+    uvAttr.needsUpdate = true;
+  }
   geo.computeVertexNormals();
   return geo;
 }
@@ -261,6 +269,7 @@ function buildFloorSlabGeometry(
  */
 function buildMergedGltfBatches(
   root: THREE.Object3D,
+  maps: Pick<ProceduralMaterialMaps, 'brassBump' | 'brushedMetalBump' | 'brushedMetalRoughness'>,
   adjustMaterial?: (mat: THREE.MeshStandardMaterial, meshName: string) => void,
 ): MergedBatch[] {
   root.updateMatrixWorld(true);
@@ -287,7 +296,17 @@ function buildMergedGltfBatches(
       stdMat = new THREE.MeshStandardMaterial({ color: '#8ea3b0', roughness: 0.45, metalness: 0.2 });
     }
     adjustMaterial?.(stdMat, node.name);
-
+    // Apply subtle procedural micro-surface detail to opaque non-textured GLTF metals & trims.
+    if (!stdMat.map && !stdMat.transparent && stdMat.emissiveIntensity < 0.2) {
+      if (stdMat.metalness > 0.6) {
+        stdMat.bumpMap = maps.brassBump;
+        stdMat.bumpScale = 0.008;
+      } else if (stdMat.roughness < 0.72) {
+        stdMat.bumpMap = maps.brushedMetalBump;
+        stdMat.bumpScale = 0.006;
+        stdMat.roughnessMap = maps.brushedMetalRoughness;
+      }
+    }
     const key = [
       stdMat.color.getHexString(),
       stdMat.roughness.toFixed(2),
@@ -382,12 +401,12 @@ export function createSanctuaryScene({ renderer }: { renderer: THREE.WebGLRender
         nightEnv = loaded.texture;
         if (!envWarm) {
           scene.environment = nightEnv;
-          scene.environmentIntensity = 0.68;
+          scene.environmentIntensity = 0.85;
           onAssetReady?.();
         }
       } else if (!scene.environment) {
         scene.environment = ensureFallbackEnv();
-        scene.environmentIntensity = 0.52;
+        scene.environmentIntensity = 0.65;
         onAssetReady?.();
       }
     });
@@ -398,64 +417,74 @@ export function createSanctuaryScene({ renderer }: { renderer: THREE.WebGLRender
     envIdleHandle = window.setTimeout(startAsyncEnvironment, 60);
   }
 
-  // Architectural PBR Palette (fast MeshStandardMaterial across all surfaces — no heavy clearcoat/physical glass ALU overhead)
+  // Architectural PBR Palette (calibrated roughness/metalness + subtle micro-bump maps)
   const matConcrete = new THREE.MeshStandardMaterial({
-    color: '#c8d5de',
+    color: '#c2ced8',
     map: maps.stoneColor,
-    roughness: 0.56,
-    metalness: 0.04,
+    roughness: 0.82,
+    metalness: 0.02,
     bumpMap: maps.stoneBump,
-    bumpScale: 0.025,
+    bumpScale: 0.018,
     roughnessMap: maps.stoneRoughness,
+    envMapIntensity: 0.75,
   });
   const matTitanium = new THREE.MeshStandardMaterial({
-    color: '#889aa8',
-    roughness: 0.42,
-    metalness: 0.14,
+    color: '#9aaab8',
+    roughness: 0.44,
+    metalness: 0.42,
     bumpMap: maps.brushedMetalBump,
-    bumpScale: 0.015,
+    bumpScale: 0.01,
     roughnessMap: maps.brushedMetalRoughness,
+    envMapIntensity: 1.05,
   });
   const matCharcoal = new THREE.MeshStandardMaterial({
-    color: '#2c3d4b',
-    roughness: 0.48,
-    metalness: 0.24,
+    color: '#8f9faa',
+    map: maps.wallColor,
+    roughness: 0.82,
+    metalness: 0.08,
+    bumpMap: maps.wallBump,
+    bumpScale: 0.024,
+    roughnessMap: maps.wallRoughness,
+    envMapIntensity: 0.7,
   });
   const matBrass = new THREE.MeshStandardMaterial({
-    color: '#c7a26b',
-    roughness: 0.28,
-    metalness: 0.88,
+    color: '#d4aa6a',
+    roughness: 0.24,
+    metalness: 0.90,
     bumpMap: maps.brassBump,
-    bumpScale: 0.015,
+    bumpScale: 0.008,
+    envMapIntensity: 1.35,
   });
   const matGlass = new THREE.MeshStandardMaterial({
-    color: '#88c6d4',
-    roughness: 0.12,
-    metalness: 0.12,
+    color: '#98d2e0',
+    roughness: 0.08,
+    metalness: 0.14,
     transparent: true,
-    opacity: 0.15,
+    opacity: 0.16,
     depthWrite: false,
     side: THREE.DoubleSide,
+    envMapIntensity: 1.3,
   });
   const matPanoramaGlass = new THREE.MeshStandardMaterial({
-    color: '#8ecae0',
-    roughness: 0.08,
-    metalness: 0.08,
+    color: '#92cce2',
+    roughness: 0.06,
+    metalness: 0.1,
     transparent: true,
-    opacity: 0.07,
+    opacity: 0.09,
     depthWrite: false,
     side: THREE.FrontSide,
+    envMapIntensity: 1.25,
   });
   const matWarmLed = new THREE.MeshStandardMaterial({
-    color: '#ffe8c2',
-    emissive: '#f5be72',
-    emissiveIntensity: 2.2,
-    roughness: 0.25,
+    color: '#ffe5be',
+    emissive: '#f0b264',
+    emissiveIntensity: 1.55,
+    roughness: 0.3,
   });
   const matCyanLed = new THREE.MeshStandardMaterial({
-    color: '#98efe8',
-    emissive: '#58d8d2',
-    emissiveIntensity: 2.1,
+    color: '#a4f2ec',
+    emissive: '#4dd4ce',
+    emissiveIntensity: 1.48,
     roughness: 0.3,
   });
   const matPaper = new THREE.MeshStandardMaterial({ color: '#ddd6c5', roughness: 0.88, metalness: 0.0 });
@@ -541,31 +570,30 @@ export function createSanctuaryScene({ renderer }: { renderer: THREE.WebGLRender
     return mesh;
   }
 
-  // Lighting: bright airy skylight + 2 atmospheric accent lights (cuts PBR fragment point-light loops from 7 to 2!)
-  const hemi = new THREE.HemisphereLight('#cce4f6', '#3a4f62', 2.25);
+  // Lighting: rich twilight skylight + crisp shadow-casting key + warm atrium & core fill
+  const hemi = new THREE.HemisphereLight('#c4dff4', '#3f4c5a', 1.85);
   scene.add(hemi);
-  const keyLight = new THREE.DirectionalLight('#f2f7fc', 3.2);
-  keyLight.position.set(14, 34, 18);
+  const keyLight = new THREE.DirectionalLight('#eef5fc', 3.4);
+  keyLight.position.set(16, 36, 14);
   keyLight.castShadow = true;
-  keyLight.shadow.mapSize.set(1024, 1024);
+  keyLight.shadow.mapSize.set(2048, 2048);
   keyLight.shadow.camera.near = 4;
-  keyLight.shadow.camera.far = 75;
+  keyLight.shadow.camera.far = 78;
   keyLight.shadow.camera.left = -24;
   keyLight.shadow.camera.right = 24;
   keyLight.shadow.camera.top = 24;
   keyLight.shadow.camera.bottom = -24;
-  keyLight.shadow.bias = -0.0006;
-  keyLight.shadow.normalBias = 0.03;
+  keyLight.shadow.bias = -0.00035;
+  keyLight.shadow.normalBias = 0.02;
   scene.add(keyLight);
 
-  const warmAtriumLight = new THREE.PointLight('#ffe0b2', 170, 56, 1.55);
-  warmAtriumLight.position.set(0, 5.2, 5.5);
+  const warmAtriumLight = new THREE.PointLight('#ffd6a0', 220, 58, 1.45);
+  warmAtriumLight.position.set(0, 5.4, 5.5);
   scene.add(warmAtriumLight);
 
-  const coreGlowLight = new THREE.PointLight('#74ece8', 180, 56, 1.55);
+  const coreGlowLight = new THREE.PointLight('#6ce4e0', 145, 52, 1.5);
   coreGlowLight.position.set(0, 11.4, 0);
   scene.add(coreGlowLight);
-
   // =========================================================================
   // 1. ARCHITECTURAL SHELL: 3 CONNECTED FLOORS + LOW-CEILING ENTRY VESTIBULE
   // =========================================================================
@@ -590,6 +618,7 @@ export function createSanctuaryScene({ renderer }: { renderer: THREE.WebGLRender
     );
     const slab = new THREE.Mesh(slabGeo, matConcrete);
     slab.position.y = floor.y;
+    slab.castShadow = floor.index > 0;
     slab.receiveShadow = true;
     scene.add(slab);
     colliderMeshes.push(slab);
@@ -642,7 +671,7 @@ export function createSanctuaryScene({ renderer }: { renderer: THREE.WebGLRender
   // 2F Cross-Atrium Glass Skybridge
   const bridgeLen = BUILDING.skybridge2F.spanHalfX * 2;
   const bridgeW = BUILDING.skybridge2F.halfWidth * 2;
-  addStaticBox(matConcrete, bridgeLen, 0.24, bridgeW, 0, BUILDING.skybridge2F.y - 0.12, BUILDING.skybridge2F.z, { collide: true, receive: true });
+  addStaticBox(matConcrete, bridgeLen, 0.24, bridgeW, 0, BUILDING.skybridge2F.y - 0.12, BUILDING.skybridge2F.z, { collide: true, shadow: true, receive: true });
   for (const side of [-1, 1]) {
     const rz = BUILDING.skybridge2F.z + side * (BUILDING.skybridge2F.halfWidth - 0.04);
     addStaticBox(matBrass, bridgeLen, 0.06, 0.08, 0, BUILDING.skybridge2F.y + 1.08, rz);
@@ -714,7 +743,12 @@ export function createSanctuaryScene({ renderer }: { renderer: THREE.WebGLRender
   }
   const mergedDomeRibs = mergeGeometries(domeRibGeos, false);
   for (const g of domeRibGeos) g.dispose();
-  if (mergedDomeRibs) scene.add(new THREE.Mesh(mergedDomeRibs, matTitanium));
+  if (mergedDomeRibs) {
+    const ribsMesh = new THREE.Mesh(mergedDomeRibs, matTitanium);
+    ribsMesh.castShadow = true;
+    ribsMesh.receiveShadow = true;
+    scene.add(ribsMesh);
+  }
 
   const oculusRing = new THREE.Mesh(new THREE.TorusGeometry(6.8, 0.22, 10, 64), matBrass);
   oculusRing.rotation.x = Math.PI / 2;
@@ -727,7 +761,7 @@ export function createSanctuaryScene({ renderer }: { renderer: THREE.WebGLRender
   for (const landing of STAIR_LANDINGS) {
     const w = landing.maxX - landing.minX;
     const d = landing.maxZ - landing.minZ;
-    addStaticBox(matConcrete, w, 0.24, d, (landing.minX + landing.maxX) / 2, landing.y - 0.12, (landing.minZ + landing.maxZ) / 2, { collide: true, receive: true });
+    addStaticBox(matConcrete, w, 0.24, d, (landing.minX + landing.maxX) / 2, landing.y - 0.12, (landing.minZ + landing.maxZ) / 2, { collide: true, shadow: true, receive: true });
     addStaticBox(matGlass, w, 1.05, 0.05, (landing.minX + landing.maxX) / 2, landing.y + 0.54, landing.minZ + 0.05, { collide: true });
     addStaticBox(matBrass, w, 0.05, 0.08, (landing.minX + landing.maxX) / 2, landing.y + 1.08, landing.minZ + 0.05);
   }
@@ -816,7 +850,7 @@ export function createSanctuaryScene({ renderer }: { renderer: THREE.WebGLRender
 
   void assets.loadGltf('assets/models/elevator-cabin.glb').then(gltf => {
     if (!gltf) return;
-    const batches = buildMergedGltfBatches(gltf.scene);
+    const batches = buildMergedGltfBatches(gltf.scene, maps);
     if (batches.length === 0) return;
     cabinFallback.visible = false;
     for (const batch of batches) {
@@ -1053,10 +1087,17 @@ export function createSanctuaryScene({ renderer }: { renderer: THREE.WebGLRender
 
   void assets.loadGltf('assets/models/sci-fi-bookshelf.glb').then(gltf => {
     if (!gltf) return;
-    const batches = buildMergedGltfBatches(gltf.scene);
+    const batches = buildMergedGltfBatches(gltf.scene, maps, (mat, meshName) => {
+      if (mat.emissiveIntensity > 1.0 || meshName.includes('Led') || meshName.includes('Strip')) {
+        mat.emissiveIntensity = Math.min(mat.emissiveIntensity, 0.85);
+      } else if (mat.color.r > 0.72 && mat.color.g > 0.72 && mat.color.b > 0.72 && mat.metalness < 0.35) {
+        mat.color.multiplyScalar(0.84);
+        mat.roughness = Math.max(mat.roughness, 0.46);
+      }
+    });
     if (batches.length === 0) return;
     for (const fb of shelfFallbackMeshes) fb.visible = false;
-    mountInstancedBatches(batches, shelfAnchors, false);
+    mountInstancedBatches(batches, shelfAnchors, true);
     onAssetReady?.();
   });
 
@@ -1106,24 +1147,29 @@ export function createSanctuaryScene({ renderer }: { renderer: THREE.WebGLRender
     const adjustDeskMat = (mat: THREE.MeshStandardMaterial, meshName: string) => {
       if (mat.emissiveIntensity > 1.2 && meshName.includes('Holo')) {
         mat.emissiveIntensity = 0.65;
+      } else if (mat.emissiveIntensity > 0.8) {
+        mat.emissiveIntensity = 0.78;
+      } else if (mat.color.r > 0.72 && mat.color.g > 0.72 && mat.color.b > 0.72 && mat.metalness < 0.35) {
+        mat.color.multiplyScalar(0.85);
+        mat.roughness = Math.max(mat.roughness, 0.45);
       }
     };
     const floor1Desks = deskAnchors.filter(d => d.spec.floor !== 2);
     const floor3Pods = deskAnchors.filter(d => d.spec.floor === 2);
 
     if (deskGltf && floor1Desks.length > 0) {
-      const batches = buildMergedGltfBatches(deskGltf.scene, adjustDeskMat);
+      const batches = buildMergedGltfBatches(deskGltf.scene, maps, adjustDeskMat);
       if (batches.length > 0) {
         for (const d of floor1Desks) d.fallback.visible = false;
-        mountInstancedBatches(batches, floor1Desks.map(d => d.group), false);
+        mountInstancedBatches(batches, floor1Desks.map(d => d.group), true);
       }
     }
     const podSource = podGltf ?? deskGltf;
     if (podSource && floor3Pods.length > 0) {
-      const batches = buildMergedGltfBatches(podSource.scene, adjustDeskMat);
+      const batches = buildMergedGltfBatches(podSource.scene, maps, adjustDeskMat);
       if (batches.length > 0) {
         for (const d of floor3Pods) d.fallback.visible = false;
-        mountInstancedBatches(batches, floor3Pods.map(d => d.group), false);
+        mountInstancedBatches(batches, floor3Pods.map(d => d.group), true);
       }
     }
     onAssetReady?.();
@@ -1166,7 +1212,7 @@ export function createSanctuaryScene({ renderer }: { renderer: THREE.WebGLRender
 
   void assets.loadGltf('assets/models/holo-kiosk.glb').then(gltf => {
     if (!gltf) return;
-    const batches = buildMergedGltfBatches(gltf.scene, mat => {
+    const batches = buildMergedGltfBatches(gltf.scene, maps, mat => {
       if (mat.emissiveIntensity > 1.0) {
         mat.emissiveIntensity = 0.72;
         mat.opacity = 0.82;
@@ -1284,14 +1330,18 @@ export function createSanctuaryScene({ renderer }: { renderer: THREE.WebGLRender
 
       const bodyMaterial = new THREE.MeshStandardMaterial({
         color: '#ffffff',
-        roughness: 0.58,
-        metalness: 0.08,
+        roughness: 0.68,
+        metalness: 0.04,
+        bumpMap: maps.clothBump,
+        bumpScale: 0.014,
       });
 
       const spineMaterial = new THREE.MeshStandardMaterial({
         map: texture,
-        roughness: 0.45,
-        metalness: 0.1,
+        roughness: 0.52,
+        metalness: 0.06,
+        bumpMap: maps.clothBump,
+        bumpScale: 0.012,
       });
       spineMaterial.customProgramCacheKey = () => 'instanced-spine-atlas-v2';
       spineMaterial.onBeforeCompile = shader => {
@@ -1583,19 +1633,21 @@ export function createSanctuaryScene({ renderer }: { renderer: THREE.WebGLRender
         warmEnv = loaded.texture;
         if (envWarm) {
           scene.environment = warmEnv;
-          scene.environmentIntensity = 0.74;
+          scene.environmentIntensity = 0.92;
           onAssetReady?.();
         }
       });
     }
     const preferred = warm ? warmEnv : nightEnv;
     scene.environment = preferred ?? (fallbackEnv ? fallbackEnv.texture : null);
-    scene.environmentIntensity = preferred ? (warm ? 0.74 : 0.68) : 0.52;
-    keyLight.color.set(warm ? '#ffe1b5' : '#d8e6f2');
-    keyLight.intensity = warm ? 3.0 : 3.2;
-    warmAtriumLight.intensity = warm ? 190 : 170;
-    coreGlowLight.color.set(warm ? '#f0be7a' : '#74ece8');
-    matCyanLed.emissive.set(warm ? '#eab974' : '#58d8d2');
+    scene.environmentIntensity = preferred ? (warm ? 0.92 : 0.85) : 0.65;
+    hemi.color.set(warm ? '#ffe6c8' : '#c4dff4');
+    hemi.groundColor.set(warm ? '#4a3d33' : '#3f4c5a');
+    keyLight.color.set(warm ? '#ffe1b5' : '#eef5fc');
+    keyLight.intensity = warm ? 3.2 : 3.4;
+    warmAtriumLight.intensity = warm ? 245 : 220;
+    coreGlowLight.color.set(warm ? '#f0be7a' : '#6ce4e0');
+    matCyanLed.emissive.set(warm ? '#eab974' : '#4dd4ce');
   }
 
   function setShadowsEnabled(enabled: boolean) {
