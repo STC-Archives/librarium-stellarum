@@ -229,9 +229,28 @@ def main() -> None:
                 page.wait_for_function('window.__sanctuary.getState().elevator.y > 10.5', timeout=15000)
                 check(True, 'Panoramic elevator travels smoothly to 3F')
 
-                # 3. HUD drawer & lighting toggle
+                # 3. HUD drawer, graphics quality preset, floor radar & Spotlight quick command
+                check(page.locator('#floor-radar').is_visible(), 'Architectural floor radar is visible on startup')
+                page.keyboard.press('m')
+                check(page.locator('#radar-widget').is_hidden(), 'M shortcut hides floor radar')
+                page.keyboard.press('m')
+                check(page.locator('#floor-radar').is_visible(), 'M shortcut restores floor radar')
+
+                page.click('#spotlight-toggle')
+                page.wait_for_selector('#spotlight-dialog[open]', timeout=5000)
+                page.fill('#spotlight-input', '星海')
+                page.wait_for_selector('.spotlight-item', timeout=5000)
+                check(page.locator('.spotlight-item').count() >= 1, 'Spotlight quick search matches books and commands')
+                page.screenshot(path=str(OUT / 'spotlight.png'))
+                page.keyboard.press('Escape')
+                check(page.locator('#spotlight-dialog[open]').count() == 0, 'Spotlight closes on Escape')
+
                 page.click('#hud-menu-toggle')
                 check(page.locator('#hud-drawer').is_visible(), 'HUD floor & settings drawer opens')
+                page.click('[data-quality="performance"]')
+                check(page.evaluate('window.__sanctuary.getState().quality') == 'performance', 'Graphics quality switches to performance mode')
+                page.click('[data-quality="balanced"]')
+                check(page.evaluate('window.__sanctuary.getState().quality') == 'balanced', 'Graphics quality switches back to balanced mode')
                 page.click('#lighting')
                 check(page.locator('#lighting').get_attribute('aria-pressed') == 'true', 'Warm lighting toggle updates aria-pressed')
                 page.click('#hud-drawer-close')
@@ -253,7 +272,10 @@ def main() -> None:
                 check(page.locator('#reader').get_attribute('data-mode') == '3d', 'PDF opens in 3D reading mode')
                 page.screenshot(path=str(OUT / 'reader-pdf-3d.png'))
 
-                # Switch to Clean Study mode & toggle immersive chrome
+                # Switch to Clean Study mode, test PDF eye-care filter & toggle immersive chrome
+                page.select_option('#reader-filter', 'sepia')
+                check(page.evaluate('document.documentElement.dataset.pdfFilter') == 'sepia', 'PDF sepia eye-care filter applies')
+                page.select_option('#reader-filter', 'normal')
                 page.click('#reader-mode-toggle')
                 page.wait_for_function('document.querySelector("#reader")?.dataset.mode === "clean"', timeout=10000)
                 check(page.locator('#reader-clean-stage').is_visible(), 'Clean 2D TextLayer study mode activates')
@@ -302,16 +324,31 @@ def main() -> None:
                 check(page.locator('#epub-notes .reader-note-card').count() == 1, 'EPUB notes sidebar renders saved highlight card')
                 page.screenshot(path=str(OUT / 'reader-epub-notes.png'))
 
-                page.click('#epub-next')
+                # EPUB in-book full-text search & immersive chrome toggle
+                page.click('#epub-search-toggle')
+                page.fill('#epub-search-input', '高亮记录')
+                page.click('#epub-search-form button[type="submit"]')
+                page.wait_for_selector('#epub-search-results .reader-search-hit', timeout=5000)
+                page.locator('#epub-search-results .reader-search-hit').first.click()
                 page.wait_for_function('document.querySelector("#epub-content")?.textContent?.includes("第二章 回声档案")', timeout=5000)
-                check(True, 'EPUB next-chapter navigation works')
+                check(True, 'EPUB in-book search jumps directly to matching chapter 2')
+                page.click('#epub-chrome-toggle')
+                check(page.locator('#epub-reader').get_attribute('data-chrome') == 'hidden', 'EPUB immersive mode hides chrome')
+                page.click('#epub-chrome-restore')
+                check(page.locator('#epub-reader').get_attribute('data-chrome') != 'hidden', 'EPUB immersive restore shows chrome')
                 page.click('#epub-close')
                 check(page.locator('#epub-reader').is_hidden(), 'EPUB reader closes cleanly')
-                # Verify Reading Workbench: Continue Reading strip & global Highlights/Notes scope
+
+                # Verify Reading Workbench: Stats strip, format filter, Continue Reading & global Highlights/Notes scope
                 page.click('#library-toggle')
                 page.wait_for_selector('#library-panel:not([hidden])', timeout=10000)
                 page.wait_for_selector('#library-recent:not([hidden])', timeout=5000)
+                check(page.locator('#library-stats').text_content() is not None and '720' in (page.locator('#library-stats').text_content() or ''), 'Reading workbench shows library stats & 720 shelf capacity')
                 check(page.locator('.library-recent-chip').count() >= 1, 'Reading workbench shows Continue Reading strip')
+                page.select_option('#library-format', 'epub')
+                page.wait_for_function('document.querySelectorAll(".library-card").length === 1', timeout=5000)
+                check(True, 'Reading workbench filters catalog by format=epub')
+                page.select_option('#library-format', '')
                 page.select_option('#library-scope', 'notes')
                 page.wait_for_selector('.library-note-hit', timeout=5000)
                 check(page.locator('.library-note-hit').count() >= 1, 'Reading workbench lists cross-book highlights & notes')

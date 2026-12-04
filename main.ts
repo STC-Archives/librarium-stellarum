@@ -10,6 +10,8 @@ import { BUILDING, FLOORS, type FloorIndex } from './architecture-layout';
 import { $, announce } from './dom';
 import { installMusicPlayer } from './music-player';
 import { LibraryClient } from './library-client';
+import { createFloorRadar } from './floor-radar';
+import { createSpotlight, type SpotlightAction } from './spotlight';
 import type { createReader } from './reader';
 import type { createEpubReader } from './reader-epub';
 import type { LibraryBook } from './library-contract';
@@ -95,9 +97,18 @@ function start() {
   const seatHudLabel = $('#seat-hud-label');
   const wayfinderBanner = $('#fps-wayfinder-banner');
   const wayfinderText = $('#fps-wayfinder-text');
+  const radarWidget = $('#radar-widget');
+  const radar = createFloorRadar($<HTMLCanvasElement>('#floor-radar'));
+  const perfHud = $('#perf-hud');
+  const shortcutsDialog = $<HTMLDialogElement>('#shortcuts-dialog');
+  let perfHudVisible = false;
+  let perfFrameCount = 0;
+  let perfLastSample = performance.now();
+  let perfFps = 60;
 
+  let spotlight: ReturnType<typeof createSpotlight> | null = null;
   const anyReaderActive = () => !!reader?.active || !!epubReader?.active;
-  const uiBlockingFps = () => anyReaderActive() || !!libraryPanel?.active || !hudDrawer.hidden;
+  const uiBlockingFps = () => anyReaderActive() || !!libraryPanel?.active || !!spotlight?.active || shortcutsDialog.open || !hudDrawer.hidden;
   const invalidate = () => loop?.invalidate();
 
   world.setOnAssetReady(invalidate);
@@ -268,6 +279,7 @@ function start() {
         libraryPanel = installLibraryPanel({
           onRead: readLibraryBook,
           onLocate: locateBookInSanctuary,
+          onLibraryChanged: () => { void syncPersonalBooks(); },
           onOpen() {
             ++readerRequest;
             closeAllReaders();
@@ -384,7 +396,88 @@ function start() {
     }
   }
 
+  // Graphics quality switcher (live DPR, shadows & postprocessing toggle)
+  const qualityButtons = [...document.querySelectorAll<HTMLButtonElement>('[data-quality]')];
+  function setQuality(next: QualityPreset) {
+    quality = next;
+    try { localStorage.setItem('stellar-library:quality', next); } catch {}
+    const shadowsOn = next !== 'performance';
+    renderer.shadowMap.enabled = shadowsOn;
+    world.setShadowsEnabled(shadowsOn);
+    for (const btn of qualityButtons) {
+      btn.setAttribute('aria-pressed', String(btn.dataset.quality === next));
+    }
+    resize();
+    const label = next === 'high' ? '高画质' : next === 'balanced' ? '均衡' : '流畅节能';
+    announce(`渲染画质已切换为：${label}`);
+  }
+  for (const btn of qualityButtons) {
+    btn.setAttribute('aria-pressed', String(btn.dataset.quality === quality));
+    btn.addEventListener('click', () => setQuality(btn.dataset.quality as QualityPreset));
+  }
+
+  const radarToggleBtn = $<HTMLButtonElement>('#radar-toggle');
+  function setRadarVisible(next: boolean) {
+    radar.setVisible(next);
+    radarWidget.hidden = !next;
+    radarToggleBtn.setAttribute('aria-pressed', String(next));
+    radarToggleBtn.textContent = next ? '平面雷达：开 (M)' : '平面雷达：关 (M)';
+    invalidate();
+  }
+  radarToggleBtn.addEventListener('click', () => setRadarVisible(!radar.visible));
+
+  const perfToggleBtn = $<HTMLButtonElement>('#perf-toggle');
+  function setPerfHudVisible(next: boolean) {
+    perfHudVisible = next;
+    perfHud.hidden = !next;
+    perfToggleBtn.setAttribute('aria-pressed', String(next));
+    perfToggleBtn.textContent = next ? '性能监测：开 (P)' : '性能监测：关 (P)';
+    invalidate();
+  }
+  perfToggleBtn.addEventListener('click', () => setPerfHudVisible(!perfHudVisible));
+
+  $('#shortcuts-toggle').addEventListener('click', () => {
+    setDrawerOpen(false);
+    if (!shortcutsDialog.open) shortcutsDialog.showModal();
+  });
+  $('#shortcuts-close').addEventListener('click', () => shortcutsDialog.close());
+  shortcutsDialog.addEventListener('click', e => { if (e.target === shortcutsDialog) shortcutsDialog.close(); });
+
+  function getSpotlightCommands(): SpotlightAction[] {
+    return [
+      { id: 'f0', group: '楼层', title: '前往 1F 迎宾中庭', subtitle: '入口廊道、全息检索台与开放阅览区', keywords: '1f atrium lobby', run: () => { fps.teleportTo(0, FLOORS[0].y, 16.2, 0, 0.04); sfx.playSoftClick(); } },
+      { id: 'f1', group: '楼层', title: '前往 2F 环形主书廊', subtitle: '15 组书架 720 册实体馆藏与跨廊天桥', keywords: '2f gallery shelves books', run: () => { fps.teleportTo(0, FLOORS[1].y, BUILDING.skybridge2F.z, 0, -0.05); sfx.playSoftClick(); } },
+      { id: 'f2', group: '楼层', title: '前往 3F 穹顶观星静读区', subtitle: '全景星窗与独立静音阅读舱', keywords: '3f dome observatory stars', run: () => { fps.teleportTo(0, FLOORS[2].y, 14.5, 0, 0.02); sfx.playSoftClick(); } },
+      { id: 'lib', group: '书库', title: '打开我的书库工作台', subtitle: '筛选、排序、快速导入与全文检索 (Tab)', keywords: 'library catalog workbench', run: () => openLibrary() },
+      { id: 'light', group: '氛围', title: warm ? '切换至星夜冷光模式' : '切换至暖白阅读灯光', subtitle: '实时切换全局 HDR 环境与星核色温', keywords: 'lighting warm night theme', run: () => { lightingBtn.click(); } },
+      { id: 'q-perf', group: '画质', title: '画质：切换为流畅节能模式', subtitle: '关闭后处理与阴影，最大化帧率', keywords: 'quality performance fps fast', run: () => setQuality('performance') },
+      { id: 'q-bal', group: '画质', title: '画质：切换为均衡模式', subtitle: '平衡泛光、实时阴影与响应速度', keywords: 'quality balanced default', run: () => setQuality('balanced') },
+      { id: 'q-high', group: '画质', title: '画质：切换为高画质模式', subtitle: '4x MSAA 与高倍率像素渲染', keywords: 'quality high ultra', run: () => setQuality('high') },
+      { id: 'radar', group: '界面', title: radar.visible ? '隐藏楼层平面雷达' : '显示楼层平面雷达', subtitle: '右下角建筑平面与朝向指示 (M)', keywords: 'radar minimap map', run: () => setRadarVisible(!radar.visible) },
+      { id: 'perf', group: '监测', title: perfHudVisible ? '关闭实时性能监测' : '开启实时性能监测', subtitle: '显示 FPS / Draw Calls / Triangles (P)', keywords: 'perf stats fps telemetry', run: () => setPerfHudVisible(!perfHudVisible) },
+      { id: 'keys', group: '帮助', title: '查看快捷键指南', subtitle: '漫游、电梯与双阅读器按键速查 (?)', keywords: 'help shortcuts keys', run: () => { if (!shortcutsDialog.open) shortcutsDialog.showModal(); } },
+    ];
+  }
+
+  spotlight = createSpotlight({
+    client: libraryClient,
+    getBooks: () => libraryBooksCache,
+    getCommands: getSpotlightCommands,
+    onReadBook: (book, initialPage) => readLibraryBook(book, null, initialPage),
+    onLocateBook: locateBookInSanctuary,
+    onOpen: () => {
+      if (document.pointerLockElement === canvas) document.exitPointerLock();
+      setDrawerOpen(false);
+      fps.clearInput();
+    },
+    onClose: () => {
+      fps.clearInput();
+      invalidate();
+    },
+  });
+
   // HUD Button Wiring
+  $('#spotlight-toggle').addEventListener('click', () => spotlight?.open());
   $('#library-toggle').addEventListener('click', () => { void openLibrary(); });
   hudMenuToggle.addEventListener('click', () => setDrawerOpen(Boolean(hudDrawer.hidden)));
   $('#hud-drawer-close').addEventListener('click', () => setDrawerOpen(false));
@@ -474,9 +567,37 @@ function start() {
   }
 
   document.addEventListener('keydown', event => {
-    if (libraryPanel?.active) return;
+    if (libraryPanel?.active || spotlight?.active) return;
     if (epubReader?.active) { epubReader.keydown(event); return; }
     if (reader?.active) { reader.keydown(event); return; }
+    if ((event.metaKey || event.ctrlKey) && event.key.toLowerCase() === 'k') {
+      event.preventDefault();
+      spotlight?.open();
+      return;
+    }
+    const target = event.target as HTMLElement | null;
+    if (target?.closest?.('input,select,textarea')) return;
+    if (event.key === '/') {
+      event.preventDefault();
+      spotlight?.open();
+      return;
+    }
+    if (event.key === '?' || (event.shiftKey && event.key === '/')) {
+      event.preventDefault();
+      if (shortcutsDialog.open) shortcutsDialog.close();
+      else shortcutsDialog.showModal();
+      return;
+    }
+    if (event.key === 'm' || event.key === 'M') {
+      event.preventDefault();
+      setRadarVisible(!radar.visible);
+      return;
+    }
+    if (event.key === 'p' || event.key === 'P') {
+      event.preventDefault();
+      setPerfHudVisible(!perfHudVisible);
+      return;
+    }
     if (event.key === 'Tab') {
       event.preventDefault();
       void openLibrary();
@@ -536,6 +657,27 @@ function start() {
         lastFrameDraws = renderer.info.render.calls;
         lastFrameTriangles = renderer.info.render.triangles;
         renderer.info.autoReset = true;
+
+        // Update architectural floor radar & optional perf telemetry HUD
+        const st = fps.getState();
+        const wfTarget = wayfinder.getTarget();
+        radar.draw({
+          x: st.position[0],
+          z: st.position[2],
+          yaw: st.yaw,
+          floor: st.floor,
+          target: wfTarget ? { x: wfTarget.position.x, z: wfTarget.position.z, floor: wfTarget.floor } : null,
+        });
+        if (perfHudVisible) {
+          perfFrameCount += 1;
+          const now = performance.now();
+          if (now - perfLastSample >= 450) {
+            perfFps = Math.round((perfFrameCount * 1000) / Math.max(1, now - perfLastSample));
+            perfFrameCount = 0;
+            perfLastSample = now;
+          }
+          perfHud.textContent = `${perfFps} FPS · ${lastFrameDraws} Draws · ${(lastFrameTriangles / 1000).toFixed(1)}k Tris · ${renderer.info.memory.textures} Tex · ${quality}`;
+        }
       } else if (readingPdf3d) {
         moving = reader!.update(dt);
         renderer.render(reader!.scene, camera);

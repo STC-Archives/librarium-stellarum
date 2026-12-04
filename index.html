@@ -34,12 +34,19 @@
           </div>
         </div>
         <div class="hud-actions">
+          <button id="spotlight-toggle" type="button" title="快速搜索书籍、全文与空间指令（Ctrl+K 或 /）">快搜 <kbd>⌘K</kbd></button>
           <button id="library-toggle" type="button" aria-haspopup="dialog" aria-controls="library-panel" aria-expanded="false">我的书库 <kbd>Tab</kbd></button>
           <button id="hud-menu-toggle" type="button" aria-controls="hud-drawer" aria-expanded="false">楼层 · 设置</button>
           <button class="music-toggle" type="button" data-music-toggle aria-controls="music-panel" aria-expanded="false">♪ 声景</button>
           <a class="hud-link" href="admin.html">书库管理 ↗</a>
         </div>
       </header>
+
+      <!-- Architectural Floor Radar (toggleable via M) & optional Perf Monitor (toggleable via P) -->
+      <div id="radar-widget" class="radar-widget" aria-label="当前楼层平面雷达（按 M 切换显示）">
+        <canvas id="floor-radar" width="148" height="148"></canvas>
+      </div>
+      <div id="perf-hud" class="perf-hud" aria-live="off" hidden></div>
 
       <!-- On-demand Tab / Settings floating drawer (hidden by default so 3D view stays 100% immersive) -->
       <aside id="hud-drawer" class="hud-drawer" aria-label="快捷楼层与环境设置" hidden>
@@ -65,16 +72,57 @@
           </div>
         </div>
         <div class="hud-drawer-section">
+          <p class="eyebrow">GRAPHICS & HUD / 画质与界面</p>
+          <div class="hud-quality-row" role="group" aria-label="3D 渲染画质预设">
+            <button type="button" data-quality="high" aria-pressed="false">高画质</button>
+            <button type="button" data-quality="balanced" aria-pressed="true">均衡</button>
+            <button type="button" data-quality="performance" aria-pressed="false">流畅节能</button>
+          </div>
+          <div class="hud-floor-grid" style="margin-top:7px;">
+            <button id="radar-toggle" type="button" aria-pressed="true">平面雷达：开 (M)</button>
+            <button id="perf-toggle" type="button" aria-pressed="false">性能监测：关 (P)</button>
+            <button id="shortcuts-toggle" type="button">快捷键指南 (?)</button>
+            <button id="fullscreen" type="button">切换全屏</button>
+          </div>
+        </div>
+        <div class="hud-drawer-section">
           <p class="eyebrow">ENVIRONMENT / 氛围</p>
           <div class="hud-floor-grid">
             <button id="lighting" type="button" aria-pressed="false">灯光：星夜</button>
             <button id="sfx-toggle" type="button" aria-pressed="false">空间音效：开</button>
             <button id="control" type="button" aria-pressed="false">星核动画：运行中</button>
-            <button id="fullscreen" type="button">切换全屏</button>
           </div>
         </div>
-        <p class="hud-help-note">操作提示：点击画面锁鼠标自由环顾（或直接按住左键拖动）；WASD 移动，Shift 轻跑；西侧楼梯 1F↔2F、东侧楼梯 2F↔3F，北侧透明电梯直达三层；站进电梯按 1/2/3 选层；靠近椅子或书架按 E 交互。</p>
+        <p class="hud-help-note">操作提示：点击画面锁鼠标自由环顾（或按住左键拖动）；WASD 移动，Shift 轻跑；Ctrl+K / / 快速搜索；M 切换平面雷达；靠近椅子或书架按 E 交互。</p>
       </aside>
+
+      <!-- Keyboard Shortcuts Modal (?) -->
+      <dialog id="shortcuts-dialog" class="shortcuts-dialog" aria-labelledby="shortcuts-title">
+        <div class="shortcuts-head">
+          <strong id="shortcuts-title">星穹档案馆 · 快捷键指南</strong>
+          <button id="shortcuts-close" type="button" aria-label="关闭快捷键指南">×</button>
+        </div>
+        <div class="shortcuts-grid">
+          <div>
+            <p class="eyebrow">空间漫游</p>
+            <dl>
+              <div><dt><kbd>W A S D</kbd></dt><dd>自由移动（<kbd>Shift</kbd> 轻跑）</dd></div>
+              <div><dt><kbd>E</kbd></dt><dd>抽书 / 入座 / 呼叫电梯 / 检索台</dd></div>
+              <div><dt><kbd>1</kbd> <kbd>2</kbd> <kbd>3</kbd></dt><dd>电梯内直达对应楼层</dd></div>
+              <div><dt><kbd>M</kbd> / <kbd>P</kbd></dt><dd>切换楼层雷达 / 性能监视器</dd></div>
+            </dl>
+          </div>
+          <div>
+            <p class="eyebrow">检索与阅读器</p>
+            <dl>
+              <div><dt><kbd>⌘K</kbd> / <kbd>/</kbd></dt><dd>全局 Spotlight 快搜与指令</dd></div>
+              <div><dt><kbd>Tab</kbd></dt><dd>打开我的书库工作台</dd></div>
+              <div><dt><kbd>←</kbd> <kbd>→</kbd> / <kbd>Space</kbd></dt><dd>翻页或切换章节</dd></div>
+              <div><dt><kbd>H</kbd> / <kbd>F</kbd> / <kbd>B</kbd></dt><dd>沉浸模式 / 全屏 / 书签</dd></div>
+            </dl>
+          </div>
+        </div>
+      </dialog>
 
       <!-- Elevator quick HUD shown only when standing inside the panoramic elevator -->
       <div id="elevator-hud" class="elevator-hud" hidden>

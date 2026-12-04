@@ -1,10 +1,11 @@
 import { LibraryClient } from './library-client';
-import type { LibraryBook } from './library-contract';
+import type { BookSort, DocumentFormat, LibraryBook } from './library-contract';
 import './library-panel.css';
 
-export function installLibraryPanel({ onRead, onLocate, onOpen, onClose }: {
+export function installLibraryPanel({ onRead, onLocate, onLibraryChanged, onOpen, onClose }: {
   onRead: (book: LibraryBook, trigger: HTMLElement, initialPage?: number) => Promise<void>;
   onLocate?: (book: LibraryBook) => void;
+  onLibraryChanged?: () => void;
   onOpen: () => void;
   onClose: () => void;
 }) {
@@ -18,27 +19,53 @@ export function installLibraryPanel({ onRead, onLocate, onOpen, onClose }: {
       <div>
         <p>PERSONAL ARCHIVE / READING WORKBENCH</p>
         <h2 id="library-title">我的书库 · 阅读工作台</h2>
-        <small>支持继续上次阅读、跨书正文 FTS5 检索与全库划线书摘汇总。</small>
+        <small>支持继续上次阅读、跨书正文 FTS5 检索、全库划线书摘汇总，或直接拖入 PDF/EPUB 快速入库。</small>
       </div>
       <div class="library-heading-actions">
+        <label class="library-quick-upload" for="library-quick-file">
+          <span>+ 快速导入</span>
+          <input id="library-quick-file" type="file" accept="application/pdf,.pdf,application/epub+zip,.epub" multiple hidden />
+        </label>
         <button id="library-export-md" type="button">导出全库书摘 ↓</button>
-        <a href="admin.html">导入 / 管理书库 ↗</a>
+        <a href="admin.html">书库管理 ↗</a>
         <button id="library-close" type="button" aria-label="关闭我的书库">×</button>
       </div>
     </header>
+    <div id="library-stats" class="library-stats" aria-label="书库概览统计"></div>
     <section id="library-recent" class="library-recent" aria-label="继续阅读" hidden>
       <p class="library-section-eyebrow">CONTINUE READING / 最近在读</p>
       <div id="library-recent-list" class="library-recent-list"></div>
     </section>
     <form id="library-search-form" class="library-filters">
       <label>检索
-        <input id="library-query" type="search" placeholder="标题、作者、正文关键词或笔记内容" maxlength="300" />
+        <input id="library-query" type="search" placeholder="标题、作者、正文关键词或笔记内容（实时检索）" maxlength="300" />
       </label>
       <label>范围
         <select id="library-scope">
           <option value="catalog">搜书目</option>
           <option value="fulltext">搜正文全文</option>
           <option value="notes">我的划线与书摘</option>
+        </select>
+      </label>
+      <label id="library-format-wrap">格式
+        <select id="library-format">
+          <option value="">全部格式</option>
+          <option value="pdf">PDF</option>
+          <option value="epub">EPUB</option>
+        </select>
+      </label>
+      <label id="library-reading-wrap">状态
+        <select id="library-reading">
+          <option value="">全部藏书</option>
+          <option value="active">在读中</option>
+        </select>
+      </label>
+      <label id="library-sort-wrap">排序
+        <select id="library-sort">
+          <option value="added">最近入库</option>
+          <option value="recent">最近阅读</option>
+          <option value="progress">阅读进度</option>
+          <option value="title">书名 A–Z</option>
         </select>
       </label>
       <label id="library-color-wrap" hidden>颜色
@@ -67,9 +94,16 @@ export function installLibraryPanel({ onRead, onLocate, onOpen, onClose }: {
 
   const query = panel.querySelector<HTMLInputElement>('#library-query')!;
   const scope = panel.querySelector<HTMLSelectElement>('#library-scope')!;
+  const formatWrap = panel.querySelector<HTMLElement>('#library-format-wrap')!;
+  const formatSelect = panel.querySelector<HTMLSelectElement>('#library-format')!;
+  const readingWrap = panel.querySelector<HTMLElement>('#library-reading-wrap')!;
+  const readingSelect = panel.querySelector<HTMLSelectElement>('#library-reading')!;
+  const sortWrap = panel.querySelector<HTMLElement>('#library-sort-wrap')!;
+  const sortSelect = panel.querySelector<HTMLSelectElement>('#library-sort')!;
   const colorWrap = panel.querySelector<HTMLElement>('#library-color-wrap')!;
   const colorSelect = panel.querySelector<HTMLSelectElement>('#library-color')!;
   const collection = panel.querySelector<HTMLSelectElement>('#library-collection')!;
+  const statsBar = panel.querySelector<HTMLElement>('#library-stats')!;
   const recentSection = panel.querySelector<HTMLElement>('#library-recent')!;
   const recentList = panel.querySelector<HTMLElement>('#library-recent-list')!;
   const status = panel.querySelector<HTMLElement>('#library-status')!;
@@ -78,9 +112,69 @@ export function installLibraryPanel({ onRead, onLocate, onOpen, onClose }: {
   const previous = panel.querySelector<HTMLButtonElement>('#library-prev')!;
   const next = panel.querySelector<HTMLButtonElement>('#library-next')!;
   const exportBtn = panel.querySelector<HTMLButtonElement>('#library-export-md')!;
+  const quickFileInput = panel.querySelector<HTMLInputElement>('#library-quick-file')!;
 
-  let page = 1, total = 0, generation = 0, choosing = false, opened = false;
+  let page = 1, total = 0, generation = 0, choosing = false, opened = false, uploading = false;
+  let searchDebounce: number | undefined;
   const pageSize = 24;
+
+  function renderStats(items: LibraryBook[], totalCount: number) {
+    const inProgress = items.filter(b => typeof b.readingPage === 'number' && b.readingPage >= 1).length;
+    const totalNotes = items.reduce((sum, b) => sum + (b.annotationCount ?? 0), 0);
+    const pdfCount = items.filter(b => b.format === 'pdf').length;
+    const epubCount = items.filter(b => b.format === 'epub').length;
+    statsBar.innerHTML = `
+      <span><strong>${totalCount}</strong> 本馆藏 (${pdfCount} PDF · ${epubCount} EPUB)</span>
+      <span><strong>${inProgress}</strong> 本在读</span>
+      <span><strong>${totalNotes}</strong> 条划线笔记</span>
+      <span>2F 书架占用 <strong>${Math.min(720, totalCount)} / 720</strong></span>`;
+  }
+
+  async function quickImportFiles(files: FileList | File[]) {
+    const list = [...files].filter(f => /\.(?:pdf|epub)$/iu.test(f.name));
+    if (list.length === 0) {
+      message('请拖入或选择 .pdf 或 .epub 格式的书籍文件。', true);
+      return;
+    }
+    if (uploading) return;
+    uploading = true;
+    let imported = 0;
+    try {
+      for (const file of list) {
+        message(`正在上传《${file.name}》…`);
+        const created = await client.createImport({ filename: file.name, bytes: file.size });
+        await client.upload(created.id, file, frac => {
+          message(`正在上传《${file.name}》 ${Math.round(frac * 100)}%…`);
+        });
+        message(`正在解析并索引《${file.name}》…`);
+        const deadline = Date.now() + 90_000;
+        let current = await client.importJob(created.id);
+        while ((current.status === 'queued' || current.status === 'processing') && Date.now() < deadline) {
+          await new Promise(r => setTimeout(r, 250));
+          current = await client.importJob(created.id);
+        }
+        if (current.status === 'ready' && current.bookId) {
+          await client.updateBook(current.bookId, { published: true });
+          imported += 1;
+        } else if (current.status === 'duplicate') {
+          message(`《${file.name}》已存在于本地书库中。`);
+        } else {
+          message(`《${file.name}》导入失败：${current.error || current.status}`, true);
+        }
+      }
+      if (imported > 0) {
+        onLibraryChanged?.();
+        page = 1;
+        await load();
+        message(`已成功导入并上架 ${imported} 本新书至 2F 书廊！`);
+      }
+    } catch (error) {
+      message(error instanceof Error ? error.message : '快速导入失败，请检查本地书库服务。', true);
+    } finally {
+      uploading = false;
+      quickFileInput.value = '';
+    }
+  }
 
   function message(text: string, error = false) {
     status.textContent = text;
@@ -177,7 +271,11 @@ export function installLibraryPanel({ onRead, onLocate, onOpen, onClose }: {
   async function load() {
     const request = ++generation;
     choosing = false;
+    const isCatalog = scope.value === 'catalog';
     colorWrap.hidden = scope.value !== 'notes';
+    formatWrap.hidden = !isCatalog;
+    readingWrap.hidden = !isCatalog;
+    sortWrap.hidden = !isCatalog;
     results.setAttribute('aria-busy', 'true');
     results.replaceChildren();
     previous.disabled = next.disabled = true;
@@ -291,7 +389,15 @@ export function installLibraryPanel({ onRead, onLocate, onOpen, onClose }: {
 
     message('正在读取本地书目…');
     try {
-      const response = await client.books({ q: trimmed, collection: collection.value, page, pageSize });
+      const response = await client.books({
+        q: trimmed,
+        collection: collection.value,
+        format: formatSelect.value as '' | DocumentFormat,
+        reading: readingSelect.value as '' | 'active',
+        sort: sortSelect.value as BookSort,
+        page,
+        pageSize,
+      });
       if (request !== generation || !panel.open) return;
       if (page > 1 && !response.items.length && response.total) { page = Math.ceil(response.total / pageSize); await load(); return; }
       total = response.total;
@@ -300,6 +406,7 @@ export function installLibraryPanel({ onRead, onLocate, onOpen, onClose }: {
       collection.replaceChildren(...options);
       collection.value = selectedCollection;
 
+      renderStats(response.items, response.total);
       renderRecentBar(response.items);
 
       for (const book of response.items) {
@@ -375,10 +482,36 @@ export function installLibraryPanel({ onRead, onLocate, onOpen, onClose }: {
     if (panel.open) query.focus({ preventScroll: true });
   }
 
-  panel.querySelector('#library-search-form')!.addEventListener('submit', event => { event.preventDefault(); page = 1; void load(); });
+  panel.querySelector('#library-search-form')!.addEventListener('submit', event => { event.preventDefault(); clearTimeout(searchDebounce); page = 1; void load(); });
+  query.addEventListener('input', () => {
+    clearTimeout(searchDebounce);
+    searchDebounce = window.setTimeout(() => { page = 1; void load(); }, 220);
+  });
   scope.addEventListener('change', () => { page = 1; void load(); });
+  formatSelect.addEventListener('change', () => { page = 1; void load(); });
+  readingSelect.addEventListener('change', () => { page = 1; void load(); });
+  sortSelect.addEventListener('change', () => { page = 1; void load(); });
   colorSelect.addEventListener('change', () => { page = 1; void load(); });
   collection.addEventListener('change', () => { page = 1; void load(); });
+  quickFileInput.addEventListener('change', () => {
+    if (quickFileInput.files?.length) void quickImportFiles(quickFileInput.files);
+  });
+  panel.addEventListener('dragover', e => {
+    if (e.dataTransfer?.types.includes('Files')) {
+      e.preventDefault();
+      panel.dataset.dragover = 'true';
+    }
+  });
+  panel.addEventListener('dragleave', e => {
+    if (e.target === panel) delete panel.dataset.dragover;
+  });
+  panel.addEventListener('drop', e => {
+    delete panel.dataset.dragover;
+    if (e.dataTransfer?.files?.length) {
+      e.preventDefault();
+      void quickImportFiles(e.dataTransfer.files);
+    }
+  });
   previous.addEventListener('click', () => { --page; void load(); });
   next.addEventListener('click', () => { ++page; void load(); });
   panel.querySelector('#library-refresh')!.addEventListener('click', () => { void load(); });
