@@ -2,6 +2,7 @@ import * as THREE from 'three';
 import { HtmlCanvasTexture, supportsHtmlInCanvas, type DrawableCanvasElement } from './html-in-canvas';
 import { LibraryClient } from './library-client';
 import type { Annotation, AnnotationColor, Bookmark, EpubBookContent, LibraryBook } from './library-contract';
+import { openNoteDialog } from './note-dialog';
 
 export type EpubTheme = 'night' | 'sepia' | 'paper';
 export type EpubViewMode = '2d' | '3d';
@@ -45,15 +46,25 @@ export function createEpubReader({ renderer, camera, invalidate, onClose, onView
       </div>
       <div class="epub-actions">
         <button id="epub-mode-toggle" type="button" aria-pressed="false" title="${htmlInCanvasSupported ? '在 3D 书页（HTML-in-Canvas）与 2D 精读间切换' : '当前浏览器不支持 Chrome 157+ HTML-in-Canvas，使用 2D 精读模式'}"${htmlInCanvasSupported ? '' : ' hidden'}>3D 书页</button>
-        <button id="epub-toc-toggle" type="button" aria-expanded="false">章节目录</button>
-        <button id="epub-bookmark" type="button" aria-pressed="false" title="添加或移除当前章书签">☆ 书签</button>
-        <button id="epub-notes-toggle" type="button" aria-expanded="false">笔记 · 书摘</button>
+        <button id="epub-search-toggle" type="button" aria-expanded="false" title="书内全文搜索（快捷键 /）">书内搜索</button>
+        <button id="epub-toc-toggle" type="button" aria-expanded="false" title="章节目录（快捷键 T）">目录</button>
+        <button id="epub-bookmark" type="button" aria-pressed="false" title="添加或移除当前章书签（快捷键 B）">☆ 书签</button>
+        <button id="epub-notes-toggle" type="button" aria-expanded="false" title="笔记与书摘（快捷键 N）">笔记</button>
+        <button id="epub-chrome-toggle" type="button" aria-pressed="false" title="沉浸阅读模式（快捷键 H）">沉浸</button>
         <label class="epub-control">字号
           <select id="epub-font-size">
             <option value="16">16px</option>
             <option value="18" selected>18px</option>
             <option value="21">21px</option>
             <option value="24">24px</option>
+          </select>
+        </label>
+        <label class="epub-control">排版
+          <select id="epub-typography" aria-label="字体与行距">
+            <option value="sans:1.88" selected>无衬线 · 舒展</option>
+            <option value="serif:1.95">衬线书体 · 精读</option>
+            <option value="sans:1.6">无衬线 · 紧凑</option>
+            <option value="serif:2.18">衬线书体 · 宽松</option>
           </select>
         </label>
         <label class="epub-control">主题
@@ -63,11 +74,21 @@ export function createEpubReader({ renderer, camera, invalidate, onClose, onView
             <option value="paper">日间白</option>
           </select>
         </label>
-        <button id="epub-close" type="button">关闭阅读 ×</button>
+        <button id="epub-close" type="button">关闭 ×</button>
       </div>
     </header>
+    <div class="epub-progress-track" aria-hidden="true"><span id="epub-progress-fill"></span></div>
+    <button id="epub-chrome-restore" class="epub-chrome-restore" type="button" hidden title="恢复菜单栏（快捷键 H）">显示菜单 (H)</button>
     <div class="epub-body">
       <aside id="epub-toc" class="epub-toc" hidden></aside>
+      <aside id="epub-search-panel" class="epub-search-panel" aria-label="书内全文搜索" hidden>
+        <form id="epub-search-form" class="epub-search-form">
+          <input id="epub-search-input" type="search" placeholder="搜索本书全部章节关键词…" maxlength="160" />
+          <button type="submit">搜索</button>
+        </form>
+        <p id="epub-search-status" class="epub-notes-empty" role="status" aria-live="polite"></p>
+        <div id="epub-search-results" class="epub-search-results"></div>
+      </aside>
       <article id="epub-content" class="epub-content" tabindex="0"></article>
       <aside id="epub-notes" class="epub-notes" aria-label="EPUB 笔记与书签" hidden></aside>
     </div>
@@ -90,11 +111,20 @@ export function createEpubReader({ renderer, camera, invalidate, onClose, onView
   const titleEl = root.querySelector<HTMLElement>('#epub-title')!;
   const creditEl = root.querySelector<HTMLElement>('#epub-credit')!;
   const modeToggle = root.querySelector<HTMLButtonElement>('#epub-mode-toggle')!;
+  const searchToggle = root.querySelector<HTMLButtonElement>('#epub-search-toggle')!;
+  const searchPanel = root.querySelector<HTMLElement>('#epub-search-panel')!;
+  const searchForm = root.querySelector<HTMLFormElement>('#epub-search-form')!;
+  const searchInput = root.querySelector<HTMLInputElement>('#epub-search-input')!;
+  const searchStatus = root.querySelector<HTMLElement>('#epub-search-status')!;
+  const searchResults = root.querySelector<HTMLElement>('#epub-search-results')!;
   const tocEl = root.querySelector<HTMLElement>('#epub-toc')!;
   const tocToggle = root.querySelector<HTMLButtonElement>('#epub-toc-toggle')!;
   const bookmarkBtn = root.querySelector<HTMLButtonElement>('#epub-bookmark')!;
   const notesEl = root.querySelector<HTMLElement>('#epub-notes')!;
   const notesToggle = root.querySelector<HTMLButtonElement>('#epub-notes-toggle')!;
+  const chromeToggle = root.querySelector<HTMLButtonElement>('#epub-chrome-toggle')!;
+  const chromeRestore = root.querySelector<HTMLButtonElement>('#epub-chrome-restore')!;
+  const progressFill = root.querySelector<HTMLElement>('#epub-progress-fill')!;
   const bodyEl = root.querySelector<HTMLElement>('.epub-body')!;
   const contentEl = root.querySelector<HTMLElement>('#epub-content')!;
   const progressEl = root.querySelector<HTMLElement>('#epub-progress')!;
@@ -102,11 +132,13 @@ export function createEpubReader({ renderer, camera, invalidate, onClose, onView
   const prevBtn = root.querySelector<HTMLButtonElement>('#epub-prev')!;
   const nextBtn = root.querySelector<HTMLButtonElement>('#epub-next')!;
   const fontSelect = root.querySelector<HTMLSelectElement>('#epub-font-size')!;
+  const typographySelect = root.querySelector<HTMLSelectElement>('#epub-typography')!;
   const themeSelect = root.querySelector<HTMLSelectElement>('#epub-theme')!;
   const originalLink = root.querySelector<HTMLAnchorElement>('#epub-original')!;
   const selectionBar = root.querySelector<HTMLElement>('#epub-selection-bar')!;
 
   let active = false;
+  let chromeHidden = false;
   let viewMode: EpubViewMode = '2d';
   let currentBook: LibraryBook | null = null;
   let content: EpubBookContent | null = null;
@@ -268,13 +300,89 @@ export function createEpubReader({ renderer, camera, invalidate, onClose, onView
     selectionBar.hidden = true;
   }
 
+  function applyTypography(value: string) {
+    const [family, lineH] = value.split(':');
+    contentEl.dataset.font = family === 'serif' ? 'serif' : 'sans';
+    contentEl.style.lineHeight = lineH || '1.88';
+  }
+
   function applyPreferences() {
     const size = localStorage.getItem('stellar-epub:font') || '18';
     const theme = (localStorage.getItem('stellar-epub:theme') as EpubTheme | null) || 'night';
+    const typo = localStorage.getItem('stellar-epub:typo') || 'sans:1.88';
     fontSelect.value = size;
     themeSelect.value = theme;
+    typographySelect.value = [...typographySelect.options].some(o => o.value === typo) ? typo : 'sans:1.88';
     root.dataset.theme = theme;
     contentEl.style.fontSize = `${size}px`;
+    applyTypography(typographySelect.value);
+  }
+
+  function setChromeHidden(hidden: boolean) {
+    chromeHidden = hidden;
+    root.dataset.chrome = hidden ? 'hidden' : 'shown';
+    chromeToggle.setAttribute('aria-pressed', String(hidden));
+    chromeRestore.hidden = !hidden;
+    setStatus(hidden ? '已进入沉浸模式，按 H 恢复菜单栏。' : '');
+  }
+
+  function updateProgressBar() {
+    if (!content || content.chapters.length === 0) return;
+    const maxScroll = Math.max(0, contentEl.scrollHeight - contentEl.clientHeight);
+    const inChapter = maxScroll > 4 ? contentEl.scrollTop / maxScroll : 1;
+    const pct = ((chapterIndex - 1 + inChapter) / content.chapters.length) * 100;
+    progressFill.style.width = `${Math.max(2, Math.min(100, pct)).toFixed(1)}%`;
+  }
+
+  function stripHtml(html: string): string {
+    return html.replace(/<[^>]+>/gu, ' ').replace(/\s+/gu, ' ').trim();
+  }
+
+  function runInBookSearch(queryStr: string) {
+    const q = queryStr.trim();
+    searchResults.replaceChildren();
+    if (!content || !q) {
+      searchStatus.textContent = '输入关键词，即时检索全书所有章节。';
+      return;
+    }
+    const needle = q.toLocaleLowerCase();
+    const hits: Array<{ chapter: number; title: string; snippet: string }> = [];
+    for (const ch of content.chapters) {
+      const plain = stripHtml(ch.html);
+      const lower = plain.toLocaleLowerCase();
+      let from = 0;
+      let perChapter = 0;
+      while (perChapter < 4) {
+        const idx = lower.indexOf(needle, from);
+        if (idx === -1) break;
+        const start = Math.max(0, idx - 26);
+        const end = Math.min(plain.length, idx + q.length + 48);
+        hits.push({
+          chapter: ch.index,
+          title: ch.title,
+          snippet: `${start > 0 ? '…' : ''}${plain.slice(start, end)}${end < plain.length ? '…' : ''}`,
+        });
+        from = idx + needle.length;
+        perChapter += 1;
+        if (hits.length >= 60) break;
+      }
+      if (hits.length >= 60) break;
+    }
+    searchStatus.textContent = hits.length ? `在全书中找到 ${hits.length} 处匹配` : '未在本书章节中找到匹配文字。';
+    for (const hit of hits) {
+      const btn = document.createElement('button');
+      btn.type = 'button';
+      btn.className = 'reader-search-hit';
+      const head = document.createElement('strong');
+      head.textContent = `第 ${hit.chapter} 章 · ${hit.title}`;
+      const body = document.createElement('span');
+      body.textContent = hit.snippet;
+      btn.append(head, body);
+      btn.addEventListener('click', () => {
+        showChapter(hit.chapter, q);
+      });
+      searchResults.append(btn);
+    }
   }
 
   function syncBookmarkButton() {
@@ -460,8 +568,17 @@ export function createEpubReader({ renderer, camera, invalidate, onClose, onView
       editBtn.type = 'button';
       editBtn.textContent = '编辑';
       editBtn.addEventListener('click', () => {
-        const nextNote = window.prompt('编辑批注笔记：', item.note ?? '');
-        if (nextNote !== null) void updateAnnotationNote(item.id, nextNote);
+        void openNoteDialog({
+          title: `编辑第 ${item.page} 章批注`,
+          quote: item.quote,
+          note: item.note ?? '',
+          color: item.color,
+          allowColorChange: false,
+          allowDelete: true,
+        }).then(res => {
+          if (res?.action === 'save') void updateAnnotationNote(item.id, res.note);
+          else if (res?.action === 'delete') void removeAnnotation(item.id);
+        });
       });
       const delBtn = document.createElement('button');
       delBtn.type = 'button';
@@ -551,7 +668,7 @@ export function createEpubReader({ renderer, camera, invalidate, onClose, onView
     }
   }
 
-  function showChapter(index: number) {
+  function showChapter(index: number, focusTerm?: string) {
     if (!content || !currentBook) return;
     hideSelectionBar();
     const clamped = Math.max(1, Math.min(content.chapters.length, index));
@@ -565,12 +682,27 @@ export function createEpubReader({ renderer, camera, invalidate, onClose, onView
     );
     contentEl.innerHTML = `<header class="epub-chapter-head"><h1>${chapter.title}</h1></header>${hydratedHtml}`;
     contentEl.scrollTop = 0;
-    progressEl.textContent = `第 ${clamped} / ${content.chapters.length} 章 · ${chapter.title}`;
+    const plainChars = stripHtml(chapter.html).length;
+    const estMinutes = Math.max(1, Math.round(plainChars / 420));
+    progressEl.textContent = `第 ${clamped} / ${content.chapters.length} 章 · ${chapter.title} · 约 ${estMinutes} 分钟`;
     prevBtn.disabled = clamped <= 1;
     nextBtn.disabled = clamped >= content.chapters.length;
     syncBookmarkButton();
     renderToc();
     highlightChapterMarks();
+    if (focusTerm) {
+      const needle = focusTerm.toLocaleLowerCase();
+      const blocks = contentEl.querySelectorAll<HTMLElement>('p, h1, h2, h3, li, blockquote, td');
+      for (const el of blocks) {
+        if ((el.textContent ?? '').toLocaleLowerCase().includes(needle)) {
+          el.scrollIntoView({ behavior: 'smooth', block: 'center' });
+          el.classList.add('epub-search-flash');
+          setTimeout(() => el.classList.remove('epub-search-flash'), 1800);
+          break;
+        }
+      }
+    }
+    updateProgressBar();
     if (viewMode === '3d') { htmlTextureDirty = true; canvas.requestPaint?.(); invalidate(); }
     void client.saveReadingState(currentBook.id, { page: clamped, layout: 'single', zoom: 1 }).catch(() => {});
   }
@@ -617,9 +749,15 @@ export function createEpubReader({ renderer, camera, invalidate, onClose, onView
     creditEl.textContent = [book.author || '作者未填写', book.collection, `${book.pageCount} 章`].filter(Boolean).join(' · ');
     originalLink.href = book.fileUrl;
     tocEl.hidden = true;
+    searchPanel.hidden = true;
     notesEl.hidden = true;
     tocToggle.setAttribute('aria-expanded', 'false');
+    searchToggle.setAttribute('aria-expanded', 'false');
     notesToggle.setAttribute('aria-expanded', 'false');
+    searchInput.value = '';
+    searchStatus.textContent = '';
+    searchResults.replaceChildren();
+    setChromeHidden(false);
     setStatus('');
     contentEl.innerHTML = '<p class="epub-loading">正在加载 EPUB 章节内容…</p>';
     progressEl.textContent = '加载中…';
@@ -659,6 +797,7 @@ export function createEpubReader({ renderer, camera, invalidate, onClose, onView
     bookmarks = [];
     annotations = [];
     root.hidden = true;
+    setChromeHidden(false);
     delete document.documentElement.dataset.reading;
     returnFocus?.focus({ preventScroll: true });
     returnFocus = null;
@@ -667,24 +806,71 @@ export function createEpubReader({ renderer, camera, invalidate, onClose, onView
 
   function keydown(event: KeyboardEvent) {
     if (!active) return;
-    if (event.key === 'Escape') { event.preventDefault(); close(); return; }
+    if (event.key === 'Escape') {
+      event.preventDefault();
+      if (chromeHidden) { setChromeHidden(false); return; }
+      close();
+      return;
+    }
     if (event.target instanceof HTMLElement && event.target.matches('input,select,textarea')) return;
+    if (event.ctrlKey || event.metaKey || event.altKey) return;
     if (event.key === 'ArrowLeft') { event.preventDefault(); showChapter(chapterIndex - 1); }
     if (event.key === 'ArrowRight') { event.preventDefault(); showChapter(chapterIndex + 1); }
     if (event.key === 'b' || event.key === 'B') { event.preventDefault(); void toggleBookmark(); }
+    if (event.key === 'h' || event.key === 'H') { event.preventDefault(); setChromeHidden(!chromeHidden); }
+    if (event.key === 't' || event.key === 'T') {
+      event.preventDefault();
+      tocEl.hidden = !tocEl.hidden;
+      tocToggle.setAttribute('aria-expanded', String(!tocEl.hidden));
+    }
+    if (event.key === 'n' || event.key === 'N') {
+      event.preventDefault();
+      notesEl.hidden = !notesEl.hidden;
+      notesToggle.setAttribute('aria-expanded', String(!notesEl.hidden));
+    }
+    if (event.key === '/') {
+      event.preventDefault();
+      searchPanel.hidden = false;
+      searchToggle.setAttribute('aria-expanded', 'true');
+      searchInput.focus({ preventScroll: true });
+    }
+    if (event.key === 'f' || event.key === 'F') {
+      event.preventDefault();
+      if (document.fullscreenElement) void document.exitFullscreen().catch(() => {});
+      else void document.documentElement.requestFullscreen?.().catch(() => {});
+    }
   }
 
   modeToggle.addEventListener('click', () => {
     setViewMode(viewMode === '3d' ? '2d' : '3d');
   });
+  searchToggle.addEventListener('click', () => {
+    searchPanel.hidden = !searchPanel.hidden;
+    searchToggle.setAttribute('aria-expanded', String(!searchPanel.hidden));
+    if (!searchPanel.hidden) {
+      tocEl.hidden = true;
+      tocToggle.setAttribute('aria-expanded', 'false');
+      searchInput.focus({ preventScroll: true });
+    }
+  });
+  searchForm.addEventListener('submit', e => {
+    e.preventDefault();
+    runInBookSearch(searchInput.value);
+  });
   tocToggle.addEventListener('click', () => {
     tocEl.hidden = !tocEl.hidden;
     tocToggle.setAttribute('aria-expanded', String(!tocEl.hidden));
+    if (!tocEl.hidden) {
+      searchPanel.hidden = true;
+      searchToggle.setAttribute('aria-expanded', 'false');
+    }
   });
   notesToggle.addEventListener('click', () => {
     notesEl.hidden = !notesEl.hidden;
     notesToggle.setAttribute('aria-expanded', String(!notesEl.hidden));
   });
+  chromeToggle.addEventListener('click', () => setChromeHidden(!chromeHidden));
+  chromeRestore.addEventListener('click', () => setChromeHidden(false));
   bookmarkBtn.addEventListener('click', () => { void toggleBookmark(); });
   prevBtn.addEventListener('click', () => showChapter(chapterIndex - 1));
   nextBtn.addEventListener('click', () => showChapter(chapterIndex + 1));
@@ -694,6 +880,11 @@ export function createEpubReader({ renderer, camera, invalidate, onClose, onView
     try { localStorage.setItem('stellar-epub:font', fontSelect.value); } catch {}
     if (viewMode === '3d') { htmlTextureDirty = true; canvas.requestPaint?.(); }
   });
+  typographySelect.addEventListener('change', () => {
+    applyTypography(typographySelect.value);
+    try { localStorage.setItem('stellar-epub:typo', typographySelect.value); } catch {}
+    if (viewMode === '3d') { htmlTextureDirty = true; canvas.requestPaint?.(); }
+  });
   themeSelect.addEventListener('change', () => {
     root.dataset.theme = themeSelect.value;
     try { localStorage.setItem('stellar-epub:theme', themeSelect.value); } catch {}
@@ -701,17 +892,24 @@ export function createEpubReader({ renderer, camera, invalidate, onClose, onView
   });
   contentEl.addEventListener('mouseup', () => { setTimeout(inspectSelection, 10); });
   contentEl.addEventListener('touchend', () => { setTimeout(inspectSelection, 30); });
-  contentEl.addEventListener('scroll', hideSelectionBar, { passive: true });
+  contentEl.addEventListener('scroll', () => { hideSelectionBar(); updateProgressBar(); }, { passive: true });
   contentEl.addEventListener('click', event => {
     const target = event.target instanceof HTMLElement ? event.target.closest<HTMLElement>('mark.epub-mark') : null;
     if (!target) return;
     const id = target.dataset.annotationId;
     const item = annotations.find(a => a.id === id);
     if (!item) return;
-    const nextNote = window.prompt('编辑批注（输入 /delete 可删除此高亮）：', item.note ?? '');
-    if (nextNote === null) return;
-    if (nextNote.trim() === '/delete') void removeAnnotation(item.id);
-    else void updateAnnotationNote(item.id, nextNote);
+    void openNoteDialog({
+      title: `编辑第 ${item.page} 章高亮批注`,
+      quote: item.quote,
+      note: item.note ?? '',
+      color: item.color,
+      allowColorChange: false,
+      allowDelete: true,
+    }).then(res => {
+      if (res?.action === 'save') void updateAnnotationNote(item.id, res.note);
+      else if (res?.action === 'delete') void removeAnnotation(item.id);
+    });
   });
 
   selectionBar.addEventListener('mousedown', event => { event.preventDefault(); });
@@ -736,8 +934,14 @@ export function createEpubReader({ renderer, camera, invalidate, onClose, onView
       return;
     }
     if (action === 'note') {
-      const note = window.prompt('为所选文字添加批注：', '');
-      if (note !== null) void createHighlight(draft.quote, 'gold', note);
+      void openNoteDialog({
+        title: '添加高亮与批注',
+        quote: draft.quote,
+        color: 'gold',
+        allowColorChange: true,
+      }).then(res => {
+        if (res?.action === 'save') void createHighlight(draft.quote, res.color, res.note);
+      });
     }
   });
 

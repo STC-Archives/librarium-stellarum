@@ -671,6 +671,75 @@ html[data-reading][data-reader-chrome="hidden"] .reader-drawer { top: 52px; bott
 .epub-reader button, .epub-reader select, .epub-reader a { min-height: 34px; padding: 0 11px; border: 1px solid #88bab844; border-radius: 6px; background: rgba(16, 38, 48, 0.72); color: inherit; text-decoration: none; font: inherit; font-size: 12px; display: inline-flex; align-items: center; }
 .epub-reader[data-theme="sepia"] button, .epub-reader[data-theme="sepia"] select, .epub-reader[data-theme="sepia"] a { background: #e7dbc0; border-color: #b8a37c; }
 .epub-reader[data-theme="paper"] button, .epub-reader[data-theme="paper"] select, .epub-reader[data-theme="paper"] a { background: #e9eff2; border-color: #c4d0d6; }
+.epub-progress-track {
+  height: 3px;
+  width: 100%;
+  background: rgba(132, 196, 194, 0.14);
+  flex: none;
+}
+#epub-progress-fill {
+  display: block;
+  height: 100%;
+  width: 0%;
+  background: linear-gradient(90deg, var(--cyan), var(--gold));
+  transition: width 0.2s ease;
+}
+.epub-reader[data-chrome="hidden"] .epub-header,
+.epub-reader[data-chrome="hidden"] .epub-footer { display: none; }
+.epub-chrome-restore {
+  position: absolute;
+  top: 10px;
+  right: 14px;
+  z-index: 13;
+  opacity: 0.45;
+  transition: opacity 0.18s ease;
+}
+.epub-chrome-restore:hover,
+.epub-chrome-restore:focus-visible { opacity: 1; }
+.epub-search-panel {
+  width: min(310px, 82vw);
+  overflow-y: auto;
+  padding: 12px;
+  border-right: 1px solid var(--line);
+  display: grid;
+  align-content: start;
+  gap: 10px;
+}
+.epub-search-form { display: flex; gap: 6px; }
+.epub-search-form input {
+  flex: 1;
+  min-width: 0;
+  min-height: 34px;
+  padding: 4px 10px;
+  border: 1px solid #597c7c;
+  border-radius: 6px;
+  background: rgba(10, 27, 36, 0.85);
+  color: inherit;
+  font: inherit;
+  font-size: 12px;
+}
+.epub-reader[data-theme="sepia"] .epub-search-form input,
+.epub-reader[data-theme="paper"] .epub-search-form input { background: rgba(255, 255, 255, 0.72); }
+.epub-search-results { display: grid; gap: 7px; }
+.epub-search-results .reader-search-hit {
+  width: 100%;
+  min-height: 0;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 3px;
+  text-align: left;
+  padding: 8px 10px;
+  font-size: 12px;
+  white-space: normal;
+}
+.epub-content[data-font="serif"] {
+  font-family: "Songti SC", "Noto Serif CJK SC", "STSong", Georgia, serif;
+}
+.epub-search-flash {
+  outline: 2px solid var(--cyan);
+  outline-offset: 4px;
+  border-radius: 4px;
+}
 .epub-body { flex: 1; min-height: 0; display: flex; overflow: hidden; }
 .epub-toc { width: min(290px, 78vw); overflow-y: auto; padding: 12px; border-right: 1px solid var(--line); }
 .epub-toc-list { list-style: none; margin: 0; padding: 0; display: grid; gap: 5px; }
@@ -710,6 +779,89 @@ mark.epub-mark { padding: 1px 2px; border-radius: 3px; color: inherit; cursor: p
 mark.epub-mark[data-color="cyan"] { background: rgba(99, 217, 210, 0.32); }
 mark.epub-mark[data-color="mint"] { background: rgba(127, 216, 155, 0.32); }
 mark.epub-mark[data-color="rose"] { background: rgba(232, 135, 153, 0.34); }
+
+/* PDF Eye-Care Reading Filters (3D canvas + Clean 2D study pages) */
+html[data-reading][data-pdf-filter="sepia"] #world,
+html[data-reading][data-pdf-filter="sepia"] .clean-pdf-page canvas {
+  filter: sepia(0.28) brightness(0.95) contrast(0.96);
+}
+html[data-reading][data-pdf-filter="night"] #world,
+html[data-reading][data-pdf-filter="night"] .clean-pdf-page canvas {
+  filter: invert(0.88) hue-rotate(180deg) brightness(0.92) contrast(0.94);
+}
+
+/* Shared Non-Blocking Inline Note Dialog */
+.stellar-note-dialog {
+  width: min(460px, calc(100vw - 24px));
+  padding: 0;
+  border: 1px solid rgba(143, 236, 227, 0.42);
+  border-radius: 12px;
+  background: linear-gradient(155deg, rgba(13, 33, 44, 0.98), rgba(6, 17, 25, 0.98));
+  color: #edf5f3;
+  box-shadow: 0 28px 90px rgba(0, 0, 0, 0.72);
+  backdrop-filter: blur(20px);
+}
+.stellar-note-dialog::backdrop { background: rgba(2, 8, 14, 0.72); backdrop-filter: blur(4px); }
+.note-dialog-form { display: grid; gap: 14px; padding: 18px; }
+.note-dialog-head { display: flex; align-items: center; justify-content: space-between; gap: 10px; }
+.note-dialog-head strong { font-size: 15px; font-weight: 560; }
+.note-dialog-close { width: 32px; height: 32px; border-radius: 50%; border: 1px solid var(--line); background: #10242f; font-size: 18px; }
+.note-dialog-quote {
+  margin: 0;
+  padding: 8px 12px;
+  border-left: 3px solid var(--gold);
+  border-radius: 0 6px 6px 0;
+  background: rgba(15, 36, 46, 0.72);
+  color: #cfe4e1;
+  font-size: 12px;
+  line-height: 1.6;
+}
+.note-dialog-quote[data-color="cyan"] { border-left-color: #63d9d2; }
+.note-dialog-quote[data-color="mint"] { border-left-color: #7fd89b; }
+.note-dialog-quote[data-color="rose"] { border-left-color: #e88799; }
+.note-dialog-colors { display: flex; gap: 8px; flex-wrap: wrap; }
+.note-color-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  min-height: 32px;
+  padding: 0 11px;
+  border-radius: 999px;
+  border: 1px solid var(--line);
+  background: #0e222d;
+  font-size: 12px;
+}
+.note-color-chip i { width: 10px; height: 10px; border-radius: 50%; display: inline-block; }
+.note-color-chip[data-color="gold"] i { background: #e6be56; }
+.note-color-chip[data-color="cyan"] i { background: #63d9d2; }
+.note-color-chip[data-color="mint"] i { background: #7fd89b; }
+.note-color-chip[data-color="rose"] i { background: #e88799; }
+.note-color-chip[aria-pressed="true"] { border-color: var(--cyan); color: var(--cyan); background: #183a47; }
+.note-dialog-label { display: grid; gap: 6px; font-size: 12px; color: #b6cfcb; }
+.note-dialog-label textarea {
+  width: 100%;
+  resize: vertical;
+  padding: 10px 12px;
+  border: 1px solid #597c7c;
+  border-radius: 7px;
+  background: #0a1b24;
+  color: #edf6f1;
+  font: inherit;
+  font-size: 13px;
+  line-height: 1.6;
+}
+.note-dialog-actions { display: flex; align-items: center; gap: 8px; }
+.note-dialog-spacer { flex: 1; }
+.note-dialog-actions button {
+  min-height: 36px;
+  padding: 0 14px;
+  border-radius: 7px;
+  border: 1px solid var(--line);
+  background: #122934;
+  font-size: 12px;
+}
+.note-dialog-save { border-color: rgba(143, 236, 227, 0.65) !important; background: #1a434e !important; color: var(--cyan) !important; font-weight: 540; }
+.note-dialog-danger { border-color: rgba(232, 135, 153, 0.5) !important; color: #f6a6b5 !important; background: rgba(68, 22, 34, 0.65) !important; }
 
 /* Startup Loader & Error */
 #loading {

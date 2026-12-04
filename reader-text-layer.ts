@@ -1,6 +1,7 @@
 import { TextLayer, type PDFDocumentProxy } from 'pdfjs-dist';
 import type { Annotation, AnnotationColor, HighlightRect } from './library-contract';
 import type { PdfiumTextEngine } from './pdfium-text-engine';
+import { openNoteDialog } from './note-dialog';
 export type SelectionDraft = {
   page: number;
   rects: HighlightRect[];
@@ -222,8 +223,14 @@ export function createCleanPdfView(container: HTMLElement, { onCreateAnnotation,
   const popover = createSelectionPopover(container, (draft, action) => {
     if (action === 'copy') return;
     if (action === 'note') {
-      const note = window.prompt('添加批注笔记（可留空）：', '') ?? '';
-      void onCreateAnnotation(draft, 'gold', note);
+      void openNoteDialog({
+        title: '添加高亮与批注',
+        quote: draft.quote,
+        color: 'gold',
+        allowColorChange: true,
+      }).then(res => {
+        if (res?.action === 'save') void onCreateAnnotation(draft, res.color, res.note);
+      });
       return;
     }
     void onCreateAnnotation(draft, action, '');
@@ -231,8 +238,17 @@ export function createCleanPdfView(container: HTMLElement, { onCreateAnnotation,
   const annPopover = createHighlightActionPopover(
     container,
     item => {
-      const nextNote = window.prompt('编辑批注笔记：', item.note ?? '');
-      if (nextNote !== null) void onUpdateAnnotation?.(item.id, nextNote);
+      void openNoteDialog({
+        title: '编辑批注笔记',
+        quote: item.quote,
+        note: item.note ?? '',
+        color: item.color,
+        allowColorChange: false,
+        allowDelete: true,
+      }).then(res => {
+        if (res?.action === 'save') void onUpdateAnnotation?.(item.id, res.note);
+        else if (res?.action === 'delete') void onDeleteAnnotation?.(item.id);
+      });
     },
     id => { void onDeleteAnnotation?.(id); },
   );
@@ -378,8 +394,14 @@ export function create3DTextOverlay(container: HTMLElement, { onCreateAnnotation
     clearPdfiumSelection();
     if (action === 'copy') return;
     if (action === 'note') {
-      const note = window.prompt('添加批注笔记（可留空）：', '') ?? '';
-      void onCreateAnnotation(draft, 'gold', note);
+      void openNoteDialog({
+        title: '添加高亮与批注',
+        quote: draft.quote,
+        color: 'gold',
+        allowColorChange: true,
+      }).then(res => {
+        if (res?.action === 'save') void onCreateAnnotation(draft, res.color, res.note);
+      });
       return;
     }
     void onCreateAnnotation(draft, action, '');
@@ -387,8 +409,17 @@ export function create3DTextOverlay(container: HTMLElement, { onCreateAnnotation
   const annPopover = createHighlightActionPopover(
     container,
     item => {
-      const nextNote = window.prompt('编辑批注笔记：', item.note ?? '');
-      if (nextNote !== null) void onUpdateAnnotation?.(item.id, nextNote);
+      void openNoteDialog({
+        title: '编辑批注笔记',
+        quote: item.quote,
+        note: item.note ?? '',
+        color: item.color,
+        allowColorChange: false,
+        allowDelete: true,
+      }).then(res => {
+        if (res?.action === 'save') void onUpdateAnnotation?.(item.id, res.note);
+        else if (res?.action === 'delete') void onDeleteAnnotation?.(item.id);
+      });
     },
     id => { void onDeleteAnnotation?.(id); },
   );

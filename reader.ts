@@ -5,6 +5,7 @@ import { LibraryClient } from './library-client';
 import type { Annotation, AnnotationColor, Bookmark, ReadingLayout } from './library-contract';
 import { create3DTextOverlay, createCleanPdfView, type ProjectedPageRect, type SelectionDraft } from './reader-text-layer';
 import { PdfiumTextEngine } from './pdfium-text-engine';
+import { openNoteDialog } from './note-dialog';
 
 export type ReadingDocument = {
   bookId?: string;
@@ -26,6 +27,7 @@ export function createReader({ renderer, camera, controls, invalidate, onClose }
   invalidate: () => void; onClose: () => void;
 }) {
   const panel = element('reader'), status = element('reader-status');
+  const filterSelect = element<HTMLSelectElement>('reader-filter');
   const drawer = element('reader-drawer');
   const drawerToggle = element<HTMLButtonElement>('reader-drawer-toggle');
   const modeToggle = element<HTMLButtonElement>('reader-mode-toggle');
@@ -294,8 +296,17 @@ export function createReader({ renderer, camera, controls, invalidate, onClose }
       const editBtn = document.createElement('button');
       editBtn.type = 'button'; editBtn.textContent = '编辑';
       editBtn.addEventListener('click', () => {
-        const nextNote = window.prompt('编辑批注笔记：', item.note ?? '');
-        if (nextNote !== null) void updateAnnotationNote(item.id, nextNote);
+        void openNoteDialog({
+          title: `编辑 P.${item.page} 批注`,
+          quote: item.quote,
+          note: item.note ?? '',
+          color: item.color,
+          allowColorChange: false,
+          allowDelete: true,
+        }).then(res => {
+          if (res?.action === 'save') void updateAnnotationNote(item.id, res.note);
+          else if (res?.action === 'delete') void removeAnnotation(item.id);
+        });
       });
       const del = document.createElement('button');
       del.type = 'button'; del.textContent = '删除';
@@ -933,6 +944,7 @@ export function createReader({ renderer, camera, controls, invalidate, onClose }
     }
     panel.hidden = true; panel.dataset.state = 'closed'; panel.setAttribute('aria-busy', 'false');
     delete document.documentElement.dataset.reading;
+    delete document.documentElement.dataset.pdfFilter;
     setChromeHidden(false);
     if (snapshot) {
       camera.position.copy(snapshot.position); controls.target.copy(snapshot.target);
@@ -961,6 +973,11 @@ export function createReader({ renderer, camera, controls, invalidate, onClose }
     renderer.setPixelRatio(Math.min(devicePixelRatio, 2)); controls.enabled = false;
     renderer.domElement.setAttribute('aria-label', '真实 PDF 的 3D 书页。左右拖动或方向键翻页；放大后拖动平移，Escape 关闭。');
     panel.hidden = false; document.documentElement.dataset.reading = 'true';
+    const savedFilter = (() => { try { return localStorage.getItem('stellar-pdf:filter') || 'normal'; } catch { return 'normal'; } })();
+    if (filterSelect) {
+      filterSelect.value = ['normal', 'sepia', 'night'].includes(savedFilter) ? savedFilter : 'normal';
+      document.documentElement.dataset.pdfFilter = filterSelect.value;
+    }
     element('reader-title').textContent = source.title; element('reader-credit').textContent = source.attribution;
     element('reader-credit').title = source.attribution;
     element<HTMLAnchorElement>('reader-original').href = documentUrl(source.file);
@@ -1195,6 +1212,12 @@ export function createReader({ renderer, camera, controls, invalidate, onClose }
   panel.addEventListener('wheel', onWheel, { passive: false });
   addEventListener('blur', blur); document.addEventListener('visibilitychange', visibility);
   document.addEventListener('fullscreenchange', syncFullscreenButtons);
+  filterSelect?.addEventListener('change', () => {
+    const mode = filterSelect.value;
+    document.documentElement.dataset.pdfFilter = mode;
+    try { localStorage.setItem('stellar-pdf:filter', mode); } catch {}
+    status.textContent = mode === 'sepia' ? '已切换暖纸护眼滤镜。' : mode === 'night' ? '已切换暗夜柔光滤镜。' : '已恢复原色纸面。';
+  });
   const toolObserver = new ResizeObserver(measureTools);
   toolObserver.observe(panel.querySelector('.reader-header')!); toolObserver.observe(panel.querySelector('.reader-footer')!);
 
