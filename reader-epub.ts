@@ -1,7 +1,10 @@
+import * as THREE from 'three';
+import { HtmlCanvasTexture, supportsHtmlInCanvas, type DrawableCanvasElement } from './html-in-canvas';
 import { LibraryClient } from './library-client';
 import type { Annotation, AnnotationColor, Bookmark, EpubBookContent, LibraryBook } from './library-contract';
 
 export type EpubTheme = 'night' | 'sepia' | 'paper';
+export type EpubViewMode = '2d' | '3d';
 
 type EpubSelectionDraft = {
   quote: string;
@@ -12,15 +15,26 @@ type EpubSelectionDraft = {
 const COLORS: AnnotationColor[] = ['gold', 'cyan', 'mint', 'rose'];
 
 /**
- * Clean reflowable EPUB reader overlay. Shares bookmarks, reading progress,
- * highlight annotations, and Markdown export with the local SQLite backend.
+ * Reflowable EPUB reader with progressive Chrome 157+ HTML-in-Canvas 3D book mode.
+ * Shares bookmarks, reading progress, highlight annotations, and Markdown export
+ * with the local SQLite backend.
  */
-export function createEpubReader({ onClose }: { onClose: () => void }) {
+export function createEpubReader({ renderer, camera, invalidate, onClose, onViewModeChange }: {
+  renderer: THREE.WebGLRenderer;
+  camera: THREE.PerspectiveCamera;
+  invalidate: () => void;
+  onClose: () => void;
+  onViewModeChange?: (mode: EpubViewMode) => void;
+}) {
   const client = new LibraryClient();
+  const htmlInCanvasSupported = supportsHtmlInCanvas();
+  const canvas = renderer.domElement as DrawableCanvasElement;
   const root = document.createElement('section');
   root.id = 'epub-reader';
   root.className = 'epub-reader';
   root.dataset.theme = 'night';
+  root.dataset.mode = '2d';
+  root.dataset.htmlInCanvas = String(htmlInCanvasSupported);
   root.hidden = true;
   root.innerHTML = `
     <header class="epub-header">
@@ -30,6 +44,7 @@ export function createEpubReader({ onClose }: { onClose: () => void }) {
         <p id="epub-credit"></p>
       </div>
       <div class="epub-actions">
+        <button id="epub-mode-toggle" type="button" aria-pressed="false" title="${htmlInCanvasSupported ? '在 3D 书页（HTML-in-Canvas）与 2D 精读间切换' : '当前浏览器不支持 Chrome 157+ HTML-in-Canvas，使用 2D 精读模式'}"${htmlInCanvasSupported ? '' : ' hidden'}>3D 书页</button>
         <button id="epub-toc-toggle" type="button" aria-expanded="false">章节目录</button>
         <button id="epub-bookmark" type="button" aria-pressed="false" title="添加或移除当前章书签">☆ 书签</button>
         <button id="epub-notes-toggle" type="button" aria-expanded="false">笔记 · 书摘</button>
@@ -74,11 +89,13 @@ export function createEpubReader({ onClose }: { onClose: () => void }) {
 
   const titleEl = root.querySelector<HTMLElement>('#epub-title')!;
   const creditEl = root.querySelector<HTMLElement>('#epub-credit')!;
+  const modeToggle = root.querySelector<HTMLButtonElement>('#epub-mode-toggle')!;
   const tocEl = root.querySelector<HTMLElement>('#epub-toc')!;
   const tocToggle = root.querySelector<HTMLButtonElement>('#epub-toc-toggle')!;
   const bookmarkBtn = root.querySelector<HTMLButtonElement>('#epub-bookmark')!;
   const notesEl = root.querySelector<HTMLElement>('#epub-notes')!;
   const notesToggle = root.querySelector<HTMLButtonElement>('#epub-notes-toggle')!;
+  const bodyEl = root.querySelector<HTMLElement>('.epub-body')!;
   const contentEl = root.querySelector<HTMLElement>('#epub-content')!;
   const progressEl = root.querySelector<HTMLElement>('#epub-progress')!;
   const statusEl = root.querySelector<HTMLElement>('#epub-status')!;
@@ -90,6 +107,7 @@ export function createEpubReader({ onClose }: { onClose: () => void }) {
   const selectionBar = root.querySelector<HTMLElement>('#epub-selection-bar')!;
 
   let active = false;
+  let viewMode: EpubViewMode = '2d';
   let currentBook: LibraryBook | null = null;
   let content: EpubBookContent | null = null;
   let chapterIndex = 1;
@@ -99,6 +117,148 @@ export function createEpubReader({ onClose }: { onClose: () => void }) {
   let annotations: Annotation[] = [];
   let activeDraft: EpubSelectionDraft | null = null;
 
+  // Dedicated 3D book scene for HTML-in-Canvas EPUB reading (same planar book aesthetic as PDF 3D).
+  const PAGE_HEIGHT = 6;
+  const PAGE_ASPECT = 0.78;
+  const scene = new THREE.Scene();
+  scene.background = new THREE.Color('#08131b');
+  const bookGroup = new THREE.Group();
+  scene.add(bookGroup);
+
+  const pageWidth = PAGE_HEIGHT * PAGE_ASPECT;
+  const planeGeo = new THREE.PlaneGeometry(1, 1);
+  const boxGeo = new THREE.BoxGeometry(1, 1, 1);
+  const boardMat = new THREE.MeshBasicMaterial({ color: '#17353e', toneMapped: false });
+  const edgeMat = new THREE.MeshBasicMaterial({ color: '#d8d3c1', toneMapped: false });
+  const pageMat = new THREE.MeshBasicMaterial({ color: '#ffffff', toneMapped: false, fog: false });
+
+  const boardMesh = new THREE.Mesh(boxGeo, boardMat);
+  boardMesh.scale.set(pageWidth + 0.28, PAGE_HEIGHT + 0.26, 0.06);
+  boardMesh.position.set(0, 0, -0.22);
+  const blockMesh = new THREE.Mesh(boxGeo, edgeMat);
+  blockMesh.scale.set(pageWidth + 0.04, PAGE_HEIGHT + 0.04, 0.18);
+  blockMesh.position.set(0, 0, -0.11);
+  const spineMesh = new THREE.Mesh(boxGeo, boardMat);
+  spineMesh.scale.set(0.14, PAGE_HEIGHT + 0.26, 0.28);
+  spineMesh.position.set(-pageWidth / 2 - 0.12, 0, -0.11);
+  const pageMesh = new THREE.Mesh(planeGeo, pageMat);
+  pageMesh.scale.set(pageWidth, PAGE_HEIGHT, 1);
+  pageMesh.position.set(0, 0, 0.002);
+  bookGroup.add(boardMesh, blockMesh, spineMesh, pageMesh);
+
+  let htmlSurface: HtmlCanvasTexture | null = null;
+  let htmlTextureDirty = false;
+  let cameraSnapshot: { position: THREE.Vector3; quaternion: THREE.Quaternion; fov: number } | null = null;
+
+  const onCanvasPaint = () => {
+    if (!active || viewMode !== '3d' || !htmlSurface) return;
+    htmlTextureDirty = true;
+    invalidate();
+  };
+
+  function sync3DPageTheme() {
+    const theme = root.dataset.theme as EpubTheme | undefined;
+    if (theme === 'sepia') {
+      scene.background = new THREE.Color('#201911');
+      boardMat.color.set('#3d2c1b');
+    } else if (theme === 'paper') {
+      scene.background = new THREE.Color('#13202a');
+      boardMat.color.set('#223b4a');
+    } else {
+      scene.background = new THREE.Color('#08131b');
+      boardMat.color.set('#17353e');
+    }
+    contentEl.dataset.theme = theme ?? 'night';
+  }
+
+  function frame3D() {
+    if (!active || viewMode !== '3d') return;
+    const tan = Math.tan(THREE.MathUtils.degToRad(camera.fov / 2));
+    const distance = Math.max(PAGE_HEIGHT, pageWidth / camera.aspect) / (2 * tan) * 1.12;
+    camera.position.set(0, 0, distance);
+    camera.lookAt(0, 0, 0);
+    camera.updateProjectionMatrix();
+    if (htmlSurface) {
+      htmlSurface.syncGeometry(canvas, pageMesh, camera);
+    }
+    invalidate();
+  }
+
+  function enter3DMode() {
+    if (!htmlInCanvasSupported || viewMode === '3d') return;
+    viewMode = '3d';
+    root.dataset.mode = '3d';
+    modeToggle.setAttribute('aria-pressed', 'true');
+    modeToggle.textContent = '2D 精读';
+    if (!cameraSnapshot) {
+      cameraSnapshot = {
+        position: camera.position.clone(),
+        quaternion: camera.quaternion.clone(),
+        fov: camera.fov,
+      };
+    }
+    contentEl.classList.add('epub-content-3d');
+    contentEl.dataset.theme = root.dataset.theme ?? 'night';
+    canvas.append(contentEl);
+    htmlSurface = new HtmlCanvasTexture(contentEl);
+    pageMat.map = htmlSurface.texture;
+    pageMat.needsUpdate = true;
+    htmlTextureDirty = true;
+    canvas.addEventListener('paint', onCanvasPaint);
+    sync3DPageTheme();
+    onViewModeChange?.('3d');
+    frame3D();
+    canvas.requestPaint?.();
+  }
+
+  function exit3DMode(notify = true) {
+    if (viewMode !== '3d') return;
+    viewMode = '2d';
+    root.dataset.mode = '2d';
+    modeToggle.setAttribute('aria-pressed', 'false');
+    modeToggle.textContent = '3D 书页';
+    canvas.removeEventListener('paint', onCanvasPaint);
+    htmlSurface?.dispose(canvas);
+    htmlSurface = null;
+    htmlTextureDirty = false;
+    pageMat.map = null;
+    pageMat.needsUpdate = true;
+    contentEl.classList.remove('epub-content-3d');
+    contentEl.removeAttribute('drawable');
+    delete contentEl.dataset.theme;
+    bodyEl.insertBefore(contentEl, notesEl);
+    if (cameraSnapshot) {
+      camera.position.copy(cameraSnapshot.position);
+      camera.quaternion.copy(cameraSnapshot.quaternion);
+      camera.fov = cameraSnapshot.fov;
+      camera.updateProjectionMatrix();
+      cameraSnapshot = null;
+    }
+    if (notify) onViewModeChange?.('2d');
+  }
+
+  function setViewMode(next: EpubViewMode) {
+    if (next === '3d' && htmlInCanvasSupported) enter3DMode();
+    else exit3DMode(true);
+  }
+
+  function update3D(): boolean {
+    if (!active || viewMode !== '3d' || !htmlSurface) return false;
+    if (htmlTextureDirty) {
+      htmlSurface.upload(renderer);
+      htmlTextureDirty = false;
+    }
+    htmlSurface.syncGeometry(canvas, pageMesh, camera);
+    return false;
+  }
+
+  function resize() {
+    if (active && viewMode === '3d') {
+      frame3D();
+      htmlTextureDirty = true;
+      canvas.requestPaint?.();
+    }
+  }
   function setStatus(message: string) {
     statusEl.textContent = message;
   }
@@ -411,6 +571,7 @@ export function createEpubReader({ onClose }: { onClose: () => void }) {
     syncBookmarkButton();
     renderToc();
     highlightChapterMarks();
+    if (viewMode === '3d') { htmlTextureDirty = true; canvas.requestPaint?.(); invalidate(); }
     void client.saveReadingState(currentBook.id, { page: clamped, layout: 'single', zoom: 1 }).catch(() => {});
   }
 
@@ -489,6 +650,7 @@ export function createEpubReader({ onClose }: { onClose: () => void }) {
 
   function close() {
     if (!active) return;
+    exit3DMode(false);
     active = false;
     ++generation;
     hideSelectionBar();
@@ -512,6 +674,9 @@ export function createEpubReader({ onClose }: { onClose: () => void }) {
     if (event.key === 'b' || event.key === 'B') { event.preventDefault(); void toggleBookmark(); }
   }
 
+  modeToggle.addEventListener('click', () => {
+    setViewMode(viewMode === '3d' ? '2d' : '3d');
+  });
   tocToggle.addEventListener('click', () => {
     tocEl.hidden = !tocEl.hidden;
     tocToggle.setAttribute('aria-expanded', String(!tocEl.hidden));
@@ -527,12 +692,13 @@ export function createEpubReader({ onClose }: { onClose: () => void }) {
   fontSelect.addEventListener('change', () => {
     contentEl.style.fontSize = `${fontSelect.value}px`;
     try { localStorage.setItem('stellar-epub:font', fontSelect.value); } catch {}
+    if (viewMode === '3d') { htmlTextureDirty = true; canvas.requestPaint?.(); }
   });
   themeSelect.addEventListener('change', () => {
     root.dataset.theme = themeSelect.value;
     try { localStorage.setItem('stellar-epub:theme', themeSelect.value); } catch {}
+    if (viewMode === '3d') { sync3DPageTheme(); htmlTextureDirty = true; canvas.requestPaint?.(); invalidate(); }
   });
-
   contentEl.addEventListener('mouseup', () => { setTimeout(inspectSelection, 10); });
   contentEl.addEventListener('touchend', () => { setTimeout(inspectSelection, 30); });
   contentEl.addEventListener('scroll', hideSelectionBar, { passive: true });
@@ -579,7 +745,20 @@ export function createEpubReader({ onClose }: { onClose: () => void }) {
     open,
     close,
     keydown,
+    resize,
+    scene,
+    update: update3D,
+    setViewMode,
     get active() { return active; },
-    dispose() { close(); root.remove(); },
+    get reading3d() { return active && viewMode === '3d'; },
+    dispose() {
+      close();
+      planeGeo.dispose();
+      boxGeo.dispose();
+      boardMat.dispose();
+      edgeMat.dispose();
+      pageMat.dispose();
+      root.remove();
+    },
   };
 }

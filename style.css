@@ -642,6 +642,24 @@ html[data-reading][data-reader-chrome="hidden"] .reader-drawer { top: 52px; bott
 .epub-reader { position: absolute; inset: 0; z-index: 10; display: flex; flex-direction: column; background: #08131b; color: #e7f0ee; }
 .epub-reader[data-theme="sepia"] { background: #f4ecd8; color: #352a1d; }
 .epub-reader[data-theme="paper"] { background: #f8fafb; color: #1b242a; }
+.epub-reader[data-mode="3d"] { background: transparent; pointer-events: none; }
+.epub-reader[data-mode="3d"] .epub-header,
+.epub-reader[data-mode="3d"] .epub-footer,
+.epub-reader[data-mode="3d"] .epub-toc,
+.epub-reader[data-mode="3d"] .epub-notes,
+.epub-reader[data-mode="3d"] .epub-selection-bar { pointer-events: auto; background: rgba(8, 19, 27, 0.86); backdrop-filter: blur(10px); }
+.epub-reader[data-mode="3d"][data-theme="sepia"] .epub-header,
+.epub-reader[data-mode="3d"][data-theme="sepia"] .epub-footer,
+.epub-reader[data-mode="3d"][data-theme="sepia"] .epub-toc,
+.epub-reader[data-mode="3d"][data-theme="sepia"] .epub-notes { background: rgba(244, 236, 216, 0.9); }
+.epub-reader[data-mode="3d"][data-theme="paper"] .epub-header,
+.epub-reader[data-mode="3d"][data-theme="paper"] .epub-footer,
+.epub-reader[data-mode="3d"][data-theme="paper"] .epub-toc,
+.epub-reader[data-mode="3d"][data-theme="paper"] .epub-notes { background: rgba(248, 250, 251, 0.9); }
+.epub-reader[data-mode="3d"] .epub-body { justify-content: space-between; pointer-events: none; }
+.epub-content.epub-content-3d { width: 780px; height: 1000px; max-width: none; margin: 0; box-sizing: border-box; overflow-y: auto; padding: 40px 48px 56px; background: #0e1d27; color: #e7f0ee; border-radius: 4px; }
+.epub-content.epub-content-3d[data-theme="sepia"] { background: #f4ecd8; color: #352a1d; }
+.epub-content.epub-content-3d[data-theme="paper"] { background: #f8fafb; color: #1b242a; }
 .epub-header, .epub-footer { display: flex; align-items: center; justify-content: space-between; gap: 10px; padding: 8px 18px; border-bottom: 1px solid var(--line); flex-wrap: wrap; }
 .epub-footer { border-bottom: 0; border-top: 1px solid var(--line); justify-content: center; }
 .epub-heading { display: flex; align-items: baseline; gap: 10px; min-width: 0; }

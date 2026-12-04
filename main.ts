@@ -135,15 +135,22 @@ function start() {
     },
   });
 
+  function syncPixelRatio() {
+    const ratio = epubReader?.reading3d ? Math.min(devicePixelRatio || 1, 3) : Math.min(devicePixelRatio || 1, 1.75);
+    if (renderer.getPixelRatio() !== ratio) renderer.setPixelRatio(ratio);
+  }
+
   function resize() {
     const { width, height } = viewport.getBoundingClientRect();
     if (!width || !height) return;
+    syncPixelRatio();
     renderer.setSize(width, height, false);
     post.setSize(width, height);
     camera.aspect = width / height;
-    camera.fov = anyReaderActive() ? 43 : 62;
+    camera.fov = (reader?.active || epubReader?.reading3d) ? 43 : 62;
     camera.updateProjectionMatrix();
     reader?.resize();
+    epubReader?.resize();
     invalidate();
   }
 
@@ -163,7 +170,18 @@ function start() {
 
   function epubReaderInstance(create: typeof createEpubReader) {
     return epubReader ??= create({
+      renderer,
+      camera,
+      invalidate,
+      onViewModeChange: mode => {
+        camera.fov = mode === '3d' ? 43 : 62;
+        camera.updateProjectionMatrix();
+        loop?.setActive(!document.hidden && (mode === '3d' || !epubReader?.active));
+        resize();
+      },
       onClose: () => {
+        camera.fov = 62;
+        camera.updateProjectionMatrix();
         loop?.setActive(!document.hidden);
         resize();
       },
@@ -474,9 +492,10 @@ function start() {
   let ready = false;
   loop = createRenderLoop({
     draw(dt) {
-      const reading3d = !!reader?.active;
+      const readingPdf3d = !!reader?.active;
+      const readingEpub3d = !!epubReader?.reading3d;
       let moving = false;
-      if (!reading3d) {
+      if (!readingPdf3d && !readingEpub3d) {
         moving = fps.update(dt) || moving;
         moving = world.update(dt, paused) || moving;
         moving = wayfinder.update(dt, fps.getPosition()) || moving;
@@ -487,9 +506,12 @@ function start() {
         elevatorHud.hidden = !world.getElevatorState().inside(fps.getPosition()) || uiBlockingFps();
         updateReticleRaycast(performance.now());
         post.render(dt);
-      } else {
+      } else if (readingPdf3d) {
         moving = reader!.update(dt);
         renderer.render(reader!.scene, camera);
+      } else {
+        moving = epubReader!.update();
+        renderer.render(epubReader!.scene, camera);
       }
       if (!ready) {
         ready = true;
@@ -505,7 +527,7 @@ function start() {
   observer.observe(viewport);
   document.addEventListener('visibilitychange', () => {
     fps.clearInput();
-    loop?.setActive(!document.hidden && !libraryPanel?.active && !epubReader?.active);
+    loop?.setActive(!document.hidden && !libraryPanel?.active && (!epubReader?.active || epubReader.reading3d));
   });
   addEventListener('pagehide', event => {
     if (event.persisted) { loop?.setActive(false); return; }
