@@ -23,7 +23,7 @@
 
 - **示例中文 PDF**：`public/books/zh-0087_read.pdf`（《我喜欢看书》，Letta Machoga 著，10 页，CC BY 3.0），权利记录见 [public/books/zh-0087_read.rights.md](../public/books/zh-0087_read.rights.md)。
 - **钢琴声景**：`public/music/meditation-01.mp3` 与 `meditation-02.mp3`（Kevin MacLeod，CC BY 4.0，原始字节未转码），作品/录音哈希与许可全文见 [public/music/RIGHTS.md](../public/music/RIGHTS.md)。
-- **3D 建筑资产**：Blender 模块化 GLB 资产及环境贴图权利说明见 [public/assets/RIGHTS.md](../public/assets/RIGHTS.md)，装配坐标契约见 `assets-src/blender/out/full_library/INTEGRATION_CONTRACT.md`。
+- **3D 建筑资产**：Blender 模块化 GLB 资产及环境贴图权利说明见 [public/assets/RIGHTS.md](../public/assets/RIGHTS.md)，建筑空间与锚点布局定义见 `architecture-layout.ts`。
 
 更新或新增任何公开静态资源时，必须分别核验原作、译文/插图与具体录音/模型文件的再分发权利，并同步更新对应权利文件。
 

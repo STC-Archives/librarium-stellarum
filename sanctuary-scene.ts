@@ -570,10 +570,10 @@ export function createSanctuaryScene({ renderer }: { renderer: THREE.WebGLRender
     return mesh;
   }
 
-  // Lighting: rich twilight skylight + crisp shadow-casting key + warm atrium & core fill
-  const hemi = new THREE.HemisphereLight('#c4dff4', '#3f4c5a', 1.85);
+  // Lighting: sculpted twilight contrast (lower hemi fill so key shadows & warm atrium pools pop)
+  const hemi = new THREE.HemisphereLight('#b6d8f2', '#26303b', 1.05);
   scene.add(hemi);
-  const keyLight = new THREE.DirectionalLight('#eef5fc', 3.4);
+  const keyLight = new THREE.DirectionalLight('#eef5fc', 3.65);
   keyLight.position.set(16, 36, 14);
   keyLight.castShadow = true;
   keyLight.shadow.mapSize.set(2048, 2048);
@@ -587,11 +587,11 @@ export function createSanctuaryScene({ renderer }: { renderer: THREE.WebGLRender
   keyLight.shadow.normalBias = 0.02;
   scene.add(keyLight);
 
-  const warmAtriumLight = new THREE.PointLight('#ffd6a0', 220, 58, 1.45);
-  warmAtriumLight.position.set(0, 5.4, 5.5);
+  const warmAtriumLight = new THREE.PointLight('#ffd096', 240, 62, 1.4);
+  warmAtriumLight.position.set(0, 5.2, 5.5);
   scene.add(warmAtriumLight);
 
-  const coreGlowLight = new THREE.PointLight('#6ce4e0', 145, 52, 1.5);
+  const coreGlowLight = new THREE.PointLight('#5edcd8', 115, 48, 1.5);
   coreGlowLight.position.set(0, 11.4, 0);
   scene.add(coreGlowLight);
   // =========================================================================
@@ -623,7 +623,20 @@ export function createSanctuaryScene({ renderer }: { renderer: THREE.WebGLRender
     scene.add(slab);
     colliderMeshes.push(slab);
 
-    if (floor.index > 0) {
+    if (floor.index === 0) {
+      // 1F concentric brass astrolabe floor inlays & radial compass lines
+      for (const r of [5.2, 9.8, 14.6]) {
+        const inlay = new THREE.Mesh(new THREE.RingGeometry(r - 0.035, r + 0.035, 96), matBrass);
+        inlay.rotation.x = -Math.PI / 2;
+        inlay.position.y = 0.004;
+        scene.add(inlay);
+      }
+      for (let i = 0; i < 8; i++) {
+        const a = (i / 8) * TAU;
+        if (Math.abs(Math.sin(a)) < 0.05 && Math.cos(a) < 0) continue; // skip vestibule path overlap
+        addStaticBox(matBrass, 0.045, 0.006, 9.2, Math.sin(a) * 10.0, 0.003, -Math.cos(a) * 10.0, { rotY: -a });
+      }
+    } else {
       const fascia = new THREE.Mesh(
         new THREE.TorusGeometry(floor.innerRadius + 0.04, 0.075, 10, 84),
         matBrass,
@@ -640,6 +653,18 @@ export function createSanctuaryScene({ renderer }: { renderer: THREE.WebGLRender
       ledRing.position.y = floor.y - BUILDING.slabThickness - 0.02;
       scene.add(ledRing);
 
+      // Radial structural soffit beams under 2F & 3F slabs for architectural ceiling rhythm
+      for (let i = 0; i < 12; i++) {
+        const a = (i / 12) * TAU;
+        const span = floor.outerRadius - floor.innerRadius - 0.6;
+        const midR = floor.innerRadius + 0.3 + span / 2;
+        const bx = Math.sin(a) * midR;
+        const bz = -Math.cos(a) * midR;
+        if (floor.index === 1 && bz > 15.0 && Math.abs(bx) < 4.2) continue;
+        if (bz < -9.5 && Math.abs(bx) < 2.6) continue;
+        addStaticBox(matTitanium, 0.24, 0.16, span, bx, floor.y - BUILDING.slabThickness - 0.08, bz, { rotY: -a, shadow: true, receive: true });
+        addStaticBox(matBrass, 0.04, 0.03, span - 0.3, bx, floor.y - BUILDING.slabThickness - 0.17, bz, { rotY: -a });
+      }
       const railSegs = 48;
       for (let i = 0; i < railSegs; i++) {
         const a0 = (i / railSegs) * TAU;
@@ -679,10 +704,38 @@ export function createSanctuaryScene({ renderer }: { renderer: THREE.WebGLRender
     addStaticBox(matWarmLed, bridgeLen - 1.0, 0.02, 0.03, 0, BUILDING.skybridge2F.y - 0.24, rz);
   }
 
-  // Outer perimeter curved architectural wall
+  // Outer perimeter smooth cylindrical architectural wall (colliders stay on static boxes, visual wall is smooth)
   const wallSegs = 36;
   const wallR = BUILDING.outerRadius + 0.12;
   const segArc = (TAU * wallR) / wallSegs + 0.08;
+  const vestOpenHalfAngle = Math.atan2(BUILDING.vestibule.halfWidth, wallR);
+  // Smooth 1F-2F cylindrical wall leaving vestibule portal open around +Z (theta = PI in Three CylinderGeometry)
+  const wallArcStart = Math.PI + vestOpenHalfAngle;
+  const wallArcLen = TAU - vestOpenHalfAngle * 2;
+  const smoothWallGeo = new THREE.CylinderGeometry(wallR - 0.18, wallR - 0.18, 10.8, 72, 1, true, wallArcStart, wallArcLen);
+  const smoothWallMat = matCharcoal.clone();
+  smoothWallMat.side = THREE.BackSide;
+  const smoothWallMesh = new THREE.Mesh(smoothWallGeo, smoothWallMat);
+  smoothWallMesh.position.y = 5.4;
+  smoothWallMesh.receiveShadow = true;
+  scene.add(smoothWallMesh);
+  // Architectural dado & plinth brass/titanium bands along smooth perimeter wall
+  for (const [bandY, bandH, bandMat] of [
+    [0.14, 0.28, matTitanium],
+    [1.15, 0.06, matBrass],
+    [5.4, 0.36, matTitanium],
+    [6.55, 0.06, matBrass],
+  ] as const) {
+    const bandGeo = new THREE.CylinderGeometry(wallR - 0.21, wallR - 0.21, bandH, 72, 1, true, wallArcStart, wallArcLen);
+    const bandM = bandMat.clone();
+    bandM.side = THREE.BackSide;
+    const bandMesh = new THREE.Mesh(bandGeo, bandM);
+    bandMesh.position.y = bandY;
+    scene.add(bandMesh);
+  }
+  // Header wall above vestibule portal
+  addStaticBox(matCharcoal, BUILDING.vestibule.halfWidth * 2 + 0.4, 10.8 - BUILDING.vestibule.ceilingY, 0.36, 0, BUILDING.vestibule.ceilingY + (10.8 - BUILDING.vestibule.ceilingY) / 2, wallR - 0.18, { collide: true });
+
   for (let i = 0; i < wallSegs; i++) {
     const a = ((i + 0.5) / wallSegs) * TAU;
     const x = Math.sin(a) * wallR;
@@ -691,18 +744,7 @@ export function createSanctuaryScene({ renderer }: { renderer: THREE.WebGLRender
     const isVestibuleOpening = z > 17.8 && Math.abs(x) < BUILDING.vestibule.halfWidth + 0.2;
 
     if (!isVestibuleOpening) {
-      addStaticBox(matCharcoal, segArc, 10.8, 0.36, x, 5.4, z, { rotY, collide: true, receive: true });
-    } else {
-      addStaticBox(
-        matCharcoal,
-        segArc,
-        10.8 - BUILDING.vestibule.ceilingY,
-        0.36,
-        x,
-        BUILDING.vestibule.ceilingY + (10.8 - BUILDING.vestibule.ceilingY) / 2,
-        z,
-        { rotY, collide: true },
-      );
+      addStaticBox(matCollider, segArc, 10.8, 0.36, x, 5.4, z, { rotY, collide: true });
     }
 
     addStaticBox(matTitanium, segArc, 0.85, 0.36, x, FLOORS[2].y + 0.425, z, { rotY, collide: true });
@@ -710,26 +752,35 @@ export function createSanctuaryScene({ renderer }: { renderer: THREE.WebGLRender
     addStaticBox(matTitanium, segArc, 0.5, 0.42, x, FLOORS[2].y + 6.5, z, { rotY });
 
     if (i % 3 === 0 && !isVestibuleOpening) {
-      const rx = Math.sin(a) * (wallR - 0.32);
-      const rz = -Math.cos(a) * (wallR - 0.32);
-      addStaticBox(matTitanium, 0.46, BUILDING.wallHeight, 0.65, rx, BUILDING.wallHeight / 2, rz, { rotY, collide: true, shadow: true });
+      const rx = Math.sin(a) * (wallR - 0.34);
+      const rz = -Math.cos(a) * (wallR - 0.34);
+      addStaticBox(matTitanium, 0.48, BUILDING.wallHeight, 0.56, rx, BUILDING.wallHeight / 2, rz, { rotY, collide: true, shadow: true });
       addStaticBox(matBrass, 0.06, BUILDING.wallHeight - 1.2, 0.08, Math.sin(a) * (wallR - 0.64), BUILDING.wallHeight / 2, -Math.cos(a) * (wallR - 0.64), { rotY });
     }
   }
 
-  // Entry Vestibule
+  // Entry Vestibule: coffered dark ceiling + recessed warm cove strips + portal arch framing
   const vest = BUILDING.vestibule;
   const vestLen = vest.zEnd - vest.zStart;
   const vestMidZ = (vest.zStart + vest.zEnd) / 2;
   addStaticBox(matConcrete, vest.halfWidth * 2 + 0.6, 0.36, vestLen + 1.2, 0, -0.18, vestMidZ, { collide: true, receive: true });
   addStaticBox(matTitanium, vest.halfWidth * 2 + 0.6, 0.28, vestLen + 0.6, 0, vest.ceilingY + 0.14, vestMidZ, { collide: true });
-  addStaticBox(matWarmLed, vest.halfWidth * 1.4, 0.03, vestLen - 1.2, 0, vest.ceilingY - 0.02, vestMidZ);
+  // Coffered crossbeams & recessed side warm LED coves (replaces harsh giant glowing ceiling rectangle)
+  for (let b = 0; b < 4; b++) {
+    const bz = vest.zStart + 1.1 + b * ((vestLen - 2.2) / 3);
+    addStaticBox(matCharcoal, vest.halfWidth * 2, 0.16, 0.28, 0, vest.ceilingY - 0.06, bz);
+    addStaticBox(matBrass, vest.halfWidth * 1.9, 0.03, 0.05, 0, vest.ceilingY - 0.15, bz);
+  }
   for (const side of [-1, 1]) {
     addStaticBox(matCharcoal, 0.36, vest.ceilingY + 0.2, vestLen + 0.4, side * (vest.halfWidth + 0.18), vest.ceilingY / 2, vestMidZ, { collide: true });
+    addStaticBox(matWarmLed, 0.05, 0.04, vestLen - 1.0, side * (vest.halfWidth - 0.18), vest.ceilingY - 0.04, vestMidZ);
     addStaticBox(matBrass, 0.05, 0.05, vestLen - 0.8, side * (vest.halfWidth - 0.05), 0.95, vestMidZ);
+    // Portal threshold pilasters framing the 1F atrium reveal
+    addStaticBox(matTitanium, 0.44, vest.ceilingY + 0.2, 0.44, side * (vest.halfWidth - 0.02), vest.ceilingY / 2, vest.zStart + 0.15, { shadow: true });
+    addStaticBox(matBrass, 0.08, vest.ceilingY - 0.2, 0.08, side * (vest.halfWidth - 0.24), vest.ceilingY / 2, vest.zStart + 0.15);
   }
+  addStaticBox(matBrass, vest.halfWidth * 2 + 0.2, 0.12, 0.28, 0, vest.ceilingY - 0.06, vest.zStart + 0.15);
   addStaticBox(matTitanium, vest.halfWidth * 2 + 0.6, vest.ceilingY + 0.2, 0.36, 0, vest.ceilingY / 2, vest.zEnd + 0.18, { collide: true });
-
   // Vaulted Architectural Dome ribs merged into 1 single draw call
   const domeRibGeos: THREE.BufferGeometry[] = [];
   for (let i = 0; i < 12; i++) {
@@ -917,57 +968,98 @@ export function createSanctuaryScene({ renderer }: { renderer: THREE.WebGLRender
   }
 
   // =========================================================================
-  // 4. CENTRAL HOLOGRAPHIC STAR SCULPTURE
+  // 4. CENTRAL ASTROLABE SCULPTURE & TIERED PLINTH
   // =========================================================================
-  const plinth = new THREE.Mesh(new THREE.CylinderGeometry(3.4, 3.85, 0.72, 48), matTitanium);
-  plinth.position.set(0, 0.36, 0);
+  const plinth = new THREE.Mesh(new THREE.CylinderGeometry(3.45, 3.95, 0.44, 64), matCharcoal);
+  plinth.position.set(0, 0.22, 0);
   plinth.receiveShadow = true;
+  plinth.castShadow = true;
   scene.add(plinth);
   colliderMeshes.push(plinth);
 
-  const plinthBrass = new THREE.Mesh(new THREE.TorusGeometry(3.5, 0.06, 8, 56), matBrass);
+  const plinthUpper = new THREE.Mesh(new THREE.CylinderGeometry(2.65, 3.0, 0.32, 64), matTitanium);
+  plinthUpper.position.set(0, 0.60, 0);
+  plinthUpper.receiveShadow = true;
+  plinthUpper.castShadow = true;
+  scene.add(plinthUpper);
+
+  const plinthBrass = new THREE.Mesh(new THREE.TorusGeometry(3.52, 0.055, 10, 64), matBrass);
   plinthBrass.rotation.x = Math.PI / 2;
-  plinthBrass.position.y = 0.74;
+  plinthBrass.position.y = 0.44;
   scene.add(plinthBrass);
+
+  const plinthUpperBrass = new THREE.Mesh(new THREE.TorusGeometry(2.68, 0.045, 10, 64), matBrass);
+  plinthUpperBrass.rotation.x = Math.PI / 2;
+  plinthUpperBrass.position.y = 0.77;
+  scene.add(plinthUpperBrass);
+
+  const plinthCove = new THREE.Mesh(new THREE.TorusGeometry(3.96, 0.024, 6, 64), matCyanLed);
+  plinthCove.rotation.x = Math.PI / 2;
+  plinthCove.position.y = 0.025;
+  scene.add(plinthCove);
 
   const starGroup = new THREE.Group();
   starGroup.position.set(0, 8.6, 0);
   scene.add(starGroup);
 
+  // Custom Nebula Core Shader (eliminates harsh specular hotspots from point lights)
+  const starCoreMat = new THREE.ShaderMaterial({
+    uniforms: { time: { value: 0 }, cDeep: { value: new THREE.Color('#091c2a') }, cGlow: { value: new THREE.Color('#5ee2dc') }, cGold: { value: new THREE.Color('#e6b468') } },
+    vertexShader: `varying vec3 vN; varying vec3 vView; varying vec3 vPos;
+      void main(){ vec4 mv = modelViewMatrix * vec4(position,1.0); vView = normalize(-mv.xyz); vN = normalize(normalMatrix * normal); vPos = position; gl_Position = projectionMatrix * mv; }`,
+    fragmentShader: `uniform float time; uniform vec3 cDeep; uniform vec3 cGlow; uniform vec3 cGold; varying vec3 vN; varying vec3 vView; varying vec3 vPos;
+      void main(){
+        float ndotv = clamp(dot(normalize(vN), normalize(vView)), 0.0, 1.0);
+        float fres = pow(1.0 - ndotv, 2.8);
+        float lat = smoothstep(0.978, 0.996, abs(sin(vPos.y * 5.5)));
+        float lon = smoothstep(0.982, 0.997, abs(sin(atan(vPos.z, vPos.x) * 6.0 + time * 0.12)));
+        float grid = max(lat, lon) * 0.65;
+        float swirl = 0.5 + 0.5 * sin(vPos.y * 3.2 - time * 0.45 + sin(vPos.x * 2.5) * 1.4);
+        vec3 col = mix(cDeep, cGlow, swirl * 0.36 + fres * 0.78) + cGold * grid;
+        gl_FragColor = vec4(col, 1.0);
+      }`,
+  });
   const hologramMat = new THREE.ShaderMaterial({
     uniforms: { time: { value: 0 }, color: { value: new THREE.Color('#7be8e2') } },
     vertexShader: `varying vec3 vNormal; varying vec3 vView; varying vec3 vPos;
       void main(){ vec4 mv = modelViewMatrix * vec4(position,1.0); vView = -mv.xyz; vNormal = normalize(normalMatrix * normal); vPos = position; gl_Position = projectionMatrix * mv; }`,
     fragmentShader: `uniform float time; uniform vec3 color; varying vec3 vNormal; varying vec3 vView; varying vec3 vPos;
       void main(){
-        float rim = pow(1.0 - abs(dot(normalize(vNormal), normalize(vView))), 2.4);
+        float rim = pow(1.0 - abs(dot(normalize(vNormal), normalize(vView))), 2.6);
         float scan = pow(0.5 + 0.5 * sin(vPos.y * 12.0 - time * 1.4), 16.0);
-        gl_FragColor = vec4(color * (0.45 + rim * 2.1 + scan * 0.5), 0.08 + rim * 0.48 + scan * 0.08);
+        gl_FragColor = vec4(color * (0.32 + rim * 1.65 + scan * 0.42), 0.06 + rim * 0.42 + scan * 0.06);
       }`,
     transparent: true,
     depthWrite: false,
     blending: THREE.AdditiveBlending,
   });
-  starGroup.add(new THREE.Mesh(new THREE.SphereGeometry(2.15, 32, 24), new THREE.MeshStandardMaterial({ color: '#0a222c', emissive: '#083a4a', emissiveIntensity: 0.55, roughness: 0.35, metalness: 0.45 })));
-  starGroup.add(new THREE.Mesh(new THREE.SphereGeometry(2.35, 36, 24), hologramMat));
+  starGroup.add(new THREE.Mesh(new THREE.SphereGeometry(2.08, 48, 32), starCoreMat));
+  starGroup.add(new THREE.Mesh(new THREE.SphereGeometry(2.32, 40, 28), hologramMat));
 
   const orbitalRings: THREE.Group[] = [];
-  for (let i = 0; i < 3; i++) {
+  for (let i = 0; i < 4; i++) {
     const orbit = new THREE.Group();
-    orbit.rotation.set(0.45 + i * 0.72, i * 0.8, i * 0.5);
-    const radius = 3.05 + i * 0.62;
-    const torus = new THREE.Mesh(new THREE.TorusGeometry(radius, 0.032, 8, 72, TAU * 0.85), i === 1 ? matCyanLed : matBrass);
+    orbit.rotation.set(0.35 + i * 0.62, i * 0.78, i * 0.44);
+    const radius = 2.85 + i * 0.52;
+    const isCyan = i === 1;
+    const torus = new THREE.Mesh(new THREE.TorusGeometry(radius, isCyan ? 0.024 : 0.042, 10, 96, isCyan ? TAU * 0.85 : TAU), isCyan ? matCyanLed : matBrass);
     torus.rotation.x = Math.PI / 2;
     orbit.add(torus);
+    // Astrolabe node spheres along each brass armillary ring
+    if (!isCyan) {
+      const node = new THREE.Mesh(new THREE.SphereGeometry(0.11, 16, 12), matBrass);
+      node.position.set(radius, 0, 0);
+      orbit.add(node);
+    }
     starGroup.add(orbit);
     orbitalRings.push(orbit);
   }
 
-  // Deep space starfield & ringed planet outside 3F panoramic dome
+  // Deep space starfield & ringed gas giant outside 3F panoramic dome
   let seed = 9182;
   const rand = () => { seed = (Math.imul(1664525, seed) + 1013904223) >>> 0; return seed / 4294967296; };
   const starPts: number[] = [];
-  for (let i = 0; i < 1600; i++) {
+  for (let i = 0; i < 2000; i++) {
     const a = rand() * TAU;
     const c = -0.15 + rand() * 1.15;
     const r = 95 + rand() * 240;
@@ -976,22 +1068,91 @@ export function createSanctuaryScene({ renderer }: { renderer: THREE.WebGLRender
   }
   const starFieldGeo = new THREE.BufferGeometry();
   starFieldGeo.setAttribute('position', new THREE.Float32BufferAttribute(starPts, 3));
-  const starField = new THREE.Points(starFieldGeo, new THREE.PointsMaterial({ size: 0.42, color: '#cfe4f2', transparent: true, opacity: 0.85, depthWrite: false, fog: false }));
+  const starField = new THREE.Points(starFieldGeo, new THREE.PointsMaterial({ size: 0.45, color: '#cfe4f2', transparent: true, opacity: 0.88, depthWrite: false, fog: false }));
   scene.add(starField);
 
   const planetMat = new THREE.ShaderMaterial({
-    vertexShader: `varying vec3 vN; varying vec3 vL; void main(){ vN = normal; vL = position; gl_Position = projectionMatrix * modelViewMatrix * vec4(position,1.0); }`,
-    fragmentShader: `varying vec3 vN; varying vec3 vL; void main(){
-      float sun = max(0.0, dot(normalize(vN), normalize(vec3(-0.9, 0.55, 0.45))));
-      float band = 0.94 + 0.06 * sin(vL.y * 0.55);
-      vec3 c = mix(vec3(0.015, 0.03, 0.05), vec3(0.22, 0.36, 0.44), pow(sun, 1.7)) * band;
+    vertexShader: `varying vec3 vN; varying vec3 vL; varying vec3 vV;
+      void main(){ vec4 mv = modelViewMatrix * vec4(position,1.0); vV = normalize(-mv.xyz); vN = normalize(normalMatrix * normal); vL = position; gl_Position = projectionMatrix * mv; }`,
+    fragmentShader: `varying vec3 vN; varying vec3 vL; varying vec3 vV; void main(){
+      float sun = max(0.0, dot(normalize(vN), normalize(vec3(-0.85, 0.55, 0.45))));
+      float rim = pow(1.0 - max(0.0, dot(normalize(vN), normalize(vV))), 3.2);
+      float band = 0.85 + 0.15 * sin(vL.y * 0.48 + sin(vL.x * 0.18) * 1.5);
+      vec3 nightCol = vec3(0.02, 0.04, 0.07);
+      vec3 dayCol = mix(vec3(0.18, 0.34, 0.46), vec3(0.45, 0.58, 0.64), band);
+      vec3 c = mix(nightCol, dayCol, pow(sun, 1.45)) + vec3(0.32, 0.66, 0.84) * rim * (0.25 + 0.75 * sun);
       gl_FragColor = vec4(c, 1.0);
     }`,
   });
-  const planet = new THREE.Mesh(new THREE.SphereGeometry(22, 32, 24), planetMat);
-  planet.position.set(78, 52, -135);
-  scene.add(planet);
+  const planetGroup = new THREE.Group();
+  planetGroup.position.set(78, 52, -135);
+  const planet = new THREE.Mesh(new THREE.SphereGeometry(22, 48, 32), planetMat);
+  planetGroup.add(planet);
+  const ringMat = new THREE.ShaderMaterial({
+    vertexShader: `varying vec2 vUv; void main(){ vUv = uv; gl_Position = projectionMatrix * modelViewMatrix * vec4(position,1.0); }`,
+    fragmentShader: `varying vec2 vUv; void main(){
+      float d = length(vUv - 0.5) * 2.0;
+      float mask = smoothstep(0.54, 0.58, d) * (1.0 - smoothstep(0.94, 0.99, d));
+      float gap = 1.0 - 0.65 * exp(-pow((d - 0.78) / 0.025, 2.0));
+      float stripes = 0.75 + 0.25 * sin(d * 55.0);
+      vec3 col = mix(vec3(0.35, 0.48, 0.58), vec3(0.72, 0.64, 0.52), stripes);
+      gl_FragColor = vec4(col, mask * gap * 0.48);
+    }`,
+    transparent: true,
+    depthWrite: false,
+    side: THREE.DoubleSide,
+  });
+  const planetRing = new THREE.Mesh(new THREE.RingGeometry(27, 46, 96), ringMat);
+  planetRing.rotation.set(Math.PI * 0.42, 0.25, 0.18);
+  planetGroup.add(planetRing);
+  scene.add(planetGroup);
 
+  // Subtle floating dust motes in the central atrium light shaft
+  const moteCount = 160;
+  const motePos = new Float32Array(moteCount * 3);
+  for (let i = 0; i < moteCount; i++) {
+    const a = rand() * TAU;
+    const r = 1.4 + rand() * 8.2;
+    motePos[i * 3] = Math.cos(a) * r;
+    motePos[i * 3 + 1] = 1.2 + rand() * 14.5;
+    motePos[i * 3 + 2] = Math.sin(a) * r;
+  }
+  const moteGeo = new THREE.BufferGeometry();
+  moteGeo.setAttribute('position', new THREE.BufferAttribute(motePos, 3));
+  const moteMat = new THREE.PointsMaterial({
+    size: 0.065,
+    color: '#e8d8b8',
+    transparent: true,
+    opacity: 0.42,
+    depthWrite: false,
+    blending: THREE.AdditiveBlending,
+  });
+  const atriumMotes = new THREE.Points(moteGeo, moteMat);
+  scene.add(atriumMotes);
+
+  // Ground-contact AO decal texture for furniture & shelf grounding
+  const aoCanvas = document.createElement('canvas');
+  aoCanvas.width = aoCanvas.height = 64;
+  const aoCtx = aoCanvas.getContext('2d')!;
+  const aoGrad = aoCtx.createRadialGradient(32, 32, 4, 32, 32, 31);
+  aoGrad.addColorStop(0, 'rgba(4, 8, 14, 0.52)');
+  aoGrad.addColorStop(0.65, 'rgba(4, 8, 14, 0.22)');
+  aoGrad.addColorStop(1, 'rgba(4, 8, 14, 0)');
+  aoCtx.fillStyle = aoGrad;
+  aoCtx.fillRect(0, 0, 64, 64);
+  const aoTex = new THREE.CanvasTexture(aoCanvas);
+  resources.add(aoTex);
+  const aoMat = new THREE.MeshBasicMaterial({ map: aoTex, transparent: true, depthWrite: false, polygonOffset: true, polygonOffsetFactor: -1 });
+  const aoPlaneGeo = new THREE.PlaneGeometry(1, 1);
+  resources.add(aoMat);
+  resources.add(aoPlaneGeo);
+  function addContactAo(w: number, d: number, x: number, y: number, z: number, rotY = 0) {
+    const m = new THREE.Mesh(aoPlaneGeo, aoMat);
+    m.scale.set(w, d, 1);
+    m.position.set(x, y + 0.002, z);
+    m.rotation.set(-Math.PI / 2, 0, rotY);
+    scene.add(m);
+  }
   // =========================================================================
   // 5. INSTANCED MODULAR BLENDER ASSETS: 15 BOOKSHELVES, 8 DESKS, 2 KIOSKS
   // =========================================================================
@@ -1085,14 +1246,20 @@ export function createSanctuaryScene({ renderer }: { renderer: THREE.WebGLRender
     }
   }
 
+  for (const spec of BOOKSHELVES) {
+    addContactAo(3.1, 1.3, spec.x, spec.y, spec.z, spec.rotationY);
+  }
+
   void assets.loadGltf('assets/models/sci-fi-bookshelf.glb').then(gltf => {
     if (!gltf) return;
     const batches = buildMergedGltfBatches(gltf.scene, maps, (mat, meshName) => {
       if (mat.emissiveIntensity > 1.0 || meshName.includes('Led') || meshName.includes('Strip')) {
-        mat.emissiveIntensity = Math.min(mat.emissiveIntensity, 0.85);
-      } else if (mat.color.r > 0.72 && mat.color.g > 0.72 && mat.color.b > 0.72 && mat.metalness < 0.35) {
-        mat.color.multiplyScalar(0.84);
-        mat.roughness = Math.max(mat.roughness, 0.46);
+        mat.emissiveIntensity = Math.min(mat.emissiveIntensity, 0.72);
+      } else if (mat.color.r > 0.52 && mat.color.g > 0.52 && mat.color.b > 0.52 && mat.metalness < 0.55) {
+        // Re-tone bright white/grey bookshelf frames into dark anodized observatory bronze-slate
+        mat.color.set('#2d3945');
+        mat.roughness = 0.48;
+        mat.metalness = 0.36;
       }
     });
     if (batches.length === 0) return;
@@ -1137,6 +1304,7 @@ export function createSanctuaryScene({ renderer }: { renderer: THREE.WebGLRender
     addDynamicBox(fb, matTitanium, 1.9, 0.08, 0.92, 0, 0.74, 0, { receive: true });
     addDynamicBox(fb, matCharcoal, 0.56, 0.82, 0.56, 0.06, 0.42, 0.88);
     group.add(fb);
+    addContactAo(2.6, 1.9, spec.x, spec.y, spec.z, spec.rotationY);
     deskAnchors.push({ group, spec, fallback: fb });
   }
 
@@ -1146,12 +1314,14 @@ export function createSanctuaryScene({ renderer }: { renderer: THREE.WebGLRender
   ]).then(([deskGltf, podGltf]) => {
     const adjustDeskMat = (mat: THREE.MeshStandardMaterial, meshName: string) => {
       if (mat.emissiveIntensity > 1.2 && meshName.includes('Holo')) {
-        mat.emissiveIntensity = 0.65;
+        mat.emissiveIntensity = 0.58;
       } else if (mat.emissiveIntensity > 0.8) {
-        mat.emissiveIntensity = 0.78;
-      } else if (mat.color.r > 0.72 && mat.color.g > 0.72 && mat.color.b > 0.72 && mat.metalness < 0.35) {
-        mat.color.multiplyScalar(0.85);
-        mat.roughness = Math.max(mat.roughness, 0.45);
+        mat.emissiveIntensity = 0.7;
+      } else if (mat.color.r > 0.52 && mat.color.g > 0.52 && mat.color.b > 0.52 && mat.metalness < 0.55) {
+        // Re-tone bright white desk & quiet pod shells into rich dark observatory slate-bronze
+        mat.color.set('#333f4c');
+        mat.roughness = 0.45;
+        mat.metalness = 0.28;
       }
     };
     const floor1Desks = deskAnchors.filter(d => d.spec.floor !== 2);
@@ -1229,6 +1399,8 @@ export function createSanctuaryScene({ renderer }: { renderer: THREE.WebGLRender
   // =========================================================================
   const bookSlotMap = new Map<string, { floor: FloorIndex; position: THREE.Vector3; label: string }>();
   const shelfBookChunks: ShelfBookChunk[] = [];
+  let decorativeBooksInstanced: THREE.InstancedMesh | null = null;
+  let decorativeBooksMaterial: THREE.Material | null = null;
   const SPINES_PER_ATLAS = 128;
 
   const bookTempMat = new THREE.Matrix4();
@@ -1258,6 +1430,15 @@ export function createSanctuaryScene({ renderer }: { renderer: THREE.WebGLRender
   }
 
   function clearPhysicalBooks() {
+    if (decorativeBooksInstanced) {
+      decorativeBooksInstanced.removeFromParent();
+      decorativeBooksInstanced.dispose();
+      decorativeBooksInstanced = null;
+    }
+    if (decorativeBooksMaterial) {
+      decorativeBooksMaterial.dispose();
+      decorativeBooksMaterial = null;
+    }
     for (const entry of deskBooks) {
       const idx = interactableMeshes.indexOf(entry.mesh);
       if (idx !== -1) interactableMeshes.splice(idx, 1);
@@ -1547,7 +1728,10 @@ export function createSanctuaryScene({ renderer }: { renderer: THREE.WebGLRender
       });
     });
 
-    // 6C. Curated exhibits fallback when personal library is empty
+    // 6C. Curated exhibits fallback + muted decorative archive volumes so shelves feel like a real library
+    const decorativeColors = ['#263a47', '#483028', '#2a3e38', '#462e36', '#35384d', '#4d412d'];
+    const decorMatrices: THREE.Matrix4[] = [];
+    const decorColors: THREE.Color[] = [];
     if (books.length === 0) {
       EXHIBITS.forEach((exhibit, idx) => {
         const anchor = shelfAnchors[idx % shelfAnchors.length];
@@ -1584,6 +1768,50 @@ export function createSanctuaryScene({ renderer }: { renderer: THREE.WebGLRender
           worldPos,
         });
       });
+    }
+    // Fill remaining open shelf bays with non-interactable decorative archive volumes
+    const occupiedBays = books.length > 0 ? bayAssignments.length : 0;
+    for (let sIdx = occupiedBays; sIdx < shelfAnchors.length; sIdx++) {
+      const anchor = shelfAnchors[sIdx];
+      anchor.updateMatrixWorld(true);
+      const startSlot = books.length === 0 && sIdx < EXHIBITS.length ? 3 : 0;
+      for (let slot = startSlot; slot < 36; slot++) {
+        if ((sIdx * 13 + slot * 7) % 5 === 0) continue; // natural reading gaps
+        const tier = Math.floor(slot / 12) % tierHeights.length;
+        const slotInTier = slot % 12;
+        const subBay = slotInTier < 6 ? -1 : 1;
+        const subPos = slotInTier % 6;
+        const thickness = 0.042 + ((sIdx + slot) % 3) * 0.009;
+        const height = 0.31 + ((sIdx * 3 + slot) % 4) * 0.022;
+        const depth = 0.25;
+        const localX = subBay * 0.62 + (subPos - 2.5) * 0.165;
+        const localY = tierHeights[tier] + height / 2 + 0.025;
+        bookPos.set(localX, localY, 0.15);
+        bookScale.set(thickness, height, depth);
+        bookLocalMat.compose(bookPos, bookQuat, bookScale);
+        decorMatrices.push(new THREE.Matrix4().multiplyMatrices(anchor.matrixWorld, bookLocalMat));
+        decorColors.push(new THREE.Color(decorativeColors[(sIdx + slot) % decorativeColors.length]));
+      }
+    }
+    if (decorMatrices.length > 0) {
+      decorativeBooksMaterial = new THREE.MeshStandardMaterial({
+        color: '#ffffff',
+        roughness: 0.72,
+        metalness: 0.05,
+        bumpMap: maps.clothBump,
+        bumpScale: 0.014,
+      });
+      decorativeBooksInstanced = new THREE.InstancedMesh(UNIT_BOX, decorativeBooksMaterial, decorMatrices.length);
+      decorativeBooksInstanced.receiveShadow = true;
+      decorativeBooksInstanced.name = 'decorative-archive-books';
+      decorMatrices.forEach((m, i) => {
+        decorativeBooksInstanced!.setMatrixAt(i, m);
+        decorativeBooksInstanced!.setColorAt(i, decorColors[i]);
+      });
+      decorativeBooksInstanced.instanceMatrix.needsUpdate = true;
+      if (decorativeBooksInstanced.instanceColor) decorativeBooksInstanced.instanceColor.needsUpdate = true;
+      decorativeBooksInstanced.computeBoundingSphere();
+      scene.add(decorativeBooksInstanced);
     }
 
     buildInstancedShelfBooks(shelfSpecs);
@@ -1706,12 +1934,14 @@ export function createSanctuaryScene({ renderer }: { renderer: THREE.WebGLRender
 
     if (!paused && dt > 0) {
       time += dt;
+      starCoreMat.uniforms.time.value = time;
       hologramMat.uniforms.time.value = time;
       orbitalRings.forEach((orbit, i) => {
         orbit.rotation.y = i * 0.8 + time * (0.06 + i * 0.03);
       });
       starField.rotation.y = time * 0.004;
       planet.rotation.y = time * 0.012;
+      atriumMotes.rotation.y = time * 0.018;
       dirty = true;
     }
 

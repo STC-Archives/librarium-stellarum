@@ -69,7 +69,7 @@ function start() {
     scene: world.scene,
     camera,
     multisampling: preset === 'high' ? 4 : 0,
-    bloom: { threshold: 1.15, strength: 0.34, radius: 0.52, resolutionScale: preset === 'high' ? 0.75 : 0.5 },
+    bloom: { threshold: 1.28, strength: 0.28, radius: 0.45, resolutionScale: preset === 'high' ? 0.75 : 0.5 },
     vignette: 0.18,
     toneMapping: { mode: 'AgX', exposure: 1.02 },
   });
