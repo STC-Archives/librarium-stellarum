@@ -26,7 +26,7 @@ export class LibraryClient {
     }
   }
 
-  private async request<T>(path: string, method = 'GET', body?: unknown): Promise<T> {
+  private async request<T>(path: string, method = 'GET', body?: unknown, cache: RequestCache = 'no-store'): Promise<T> {
     const headers: Record<string, string> = {};
     if (method !== 'GET') {
       this.session ??= await this.info();
@@ -34,7 +34,7 @@ export class LibraryClient {
       headers['Content-Type'] = 'application/json';
     }
     try {
-      return await decode<T>(await fetch(`/api/${path}`, { method, headers, body: body === undefined ? undefined : JSON.stringify(body), cache: 'no-store' }));
+      return await decode<T>(await fetch(`/api/${path}`, { method, headers, body: body === undefined ? undefined : JSON.stringify(body), cache }));
     } catch (error) {
       if (error instanceof TypeError) throw new Error(SERVICE_HINT);
       throw error;
@@ -50,7 +50,7 @@ export class LibraryClient {
   book(id: string) { return this.request<LibraryBook>(`books/${encodeURIComponent(id)}`); }
   epubContent(id: string, versionId?: string) {
     const query = versionId ? `?version=${encodeURIComponent(versionId)}` : '';
-    return this.request<EpubBookContent>(`books/${encodeURIComponent(id)}/epub${query}`);
+    return this.request<EpubBookContent>(`books/${encodeURIComponent(id)}/epub${query}`, 'GET', undefined, versionId ? 'default' : 'no-store');
   }
   updateBook(id: string, patch: BookUpdate) { return this.request<LibraryBook>(`books/${encodeURIComponent(id)}`, 'PATCH', patch); }
   async deleteBook(id: string): Promise<void> {

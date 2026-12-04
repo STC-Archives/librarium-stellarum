@@ -62,11 +62,10 @@ const BOOK_SELECT = `
          b.updated_at, v.id AS version_id, v.format, v.filename, v.bytes, v.page_count,
          v.sha256, v.text_available,
          rs.page AS reading_page, rs.updated_at AS reading_updated_at,
-         COALESCE(ac.cnt, 0) AS annotation_count
+         (SELECT COUNT(*) FROM annotations a WHERE a.book_id = b.id) AS annotation_count
     FROM books b
     JOIN versions v ON v.id = b.current_version_id
-    LEFT JOIN reading_state rs ON rs.book_id = b.id
-    LEFT JOIN (SELECT book_id, COUNT(*) AS cnt FROM annotations GROUP BY book_id) ac ON ac.book_id = b.id`;
+    LEFT JOIN reading_state rs ON rs.book_id = b.id`;
 
 function text(row: SqlRow, key: string): string {
   const value = row[key];

@@ -724,6 +724,19 @@ test('HTTP layer negotiates compression, serves ETag 304 and immutable versioned
 
     const list720 = await json<BookPage>(app, '/api/books?published=all&page=1&pageSize=720');
     assert.equal(list720.pageSize, 720);
+
+    // Verify q-value negotiation (gzip preferred when br;q=0)
+    const gzipResp = await fetch(`${app.base}/api/books?published=all&page=1&pageSize=100`, {
+      headers: { 'Accept-Encoding': 'br;q=0, gzip;q=0.9' },
+    });
+    assert.equal(gzipResp.status, 200);
+    assert.equal(gzipResp.headers.get('content-encoding'), 'gzip');
+
+    const identityResp = await fetch(`${app.base}/api/books?published=all&page=1&pageSize=100`, {
+      headers: { 'Accept-Encoding': 'br;q=0, gzip;q=0' },
+    });
+    assert.equal(identityResp.status, 200);
+    assert.equal(identityResp.headers.get('content-encoding'), null);
   });
 });
 

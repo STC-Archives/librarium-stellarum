@@ -821,6 +821,8 @@ html[data-reading][data-reader-chrome="hidden"] .reader-drawer { top: 52px; bott
 .epub-reader[data-mode="3d"] .epub-header,
 .epub-reader[data-mode="3d"] .epub-footer,
 .epub-reader[data-mode="3d"] .epub-toc,
+.epub-reader[data-mode="3d"] .epub-search-panel,
+.epub-reader[data-mode="3d"] .epub-chrome-restore,
 .epub-reader[data-mode="3d"] .epub-notes,
 .epub-reader[data-mode="3d"] .epub-selection-bar { pointer-events: auto; background: rgba(8, 19, 27, 0.86); backdrop-filter: blur(10px); }
 .epub-reader[data-mode="3d"][data-theme="sepia"] .epub-header,

@@ -22,8 +22,8 @@ export function installLibraryPanel({ onRead, onLocate, onLibraryChanged, onOpen
         <small>支持继续上次阅读、跨书正文 FTS5 检索、全库划线书摘汇总，或直接拖入 PDF/EPUB 快速入库。</small>
       </div>
       <div class="library-heading-actions">
-        <label class="library-quick-upload" for="library-quick-file">
-          <span>+ 快速导入</span>
+        <label class="library-quick-upload" for="library-quick-file" title="上传 PDF 或 EPUB 并自动上架至 2F 书廊">
+          <span>+ 导入并上架</span>
           <input id="library-quick-file" type="file" accept="application/pdf,.pdf,application/epub+zip,.epub" multiple hidden />
         </label>
         <button id="library-export-md" type="button">导出全库书摘 ↓</button>
@@ -118,16 +118,18 @@ export function installLibraryPanel({ onRead, onLocate, onLibraryChanged, onOpen
   let searchDebounce: number | undefined;
   const pageSize = 24;
 
-  function renderStats(items: LibraryBook[], totalCount: number) {
+  function renderStats(items: LibraryBook[], totalCount: number, filtered: boolean) {
     const inProgress = items.filter(b => typeof b.readingPage === 'number' && b.readingPage >= 1).length;
     const totalNotes = items.reduce((sum, b) => sum + (b.annotationCount ?? 0), 0);
-    const pdfCount = items.filter(b => b.format === 'pdf').length;
-    const epubCount = items.filter(b => b.format === 'epub').length;
+    const scopeSuffix = totalCount > items.length ? '（当前页）' : '';
+    const shelfChip = filtered
+      ? `<span>当前筛选匹配 <strong>${totalCount}</strong> 本</span>`
+      : `<span>2F 书架占用 <strong>${Math.min(720, totalCount)} / 720</strong></span>`;
     statsBar.innerHTML = `
-      <span><strong>${totalCount}</strong> 本馆藏 (${pdfCount} PDF · ${epubCount} EPUB)</span>
-      <span><strong>${inProgress}</strong> 本在读</span>
-      <span><strong>${totalNotes}</strong> 条划线笔记</span>
-      <span>2F 书架占用 <strong>${Math.min(720, totalCount)} / 720</strong></span>`;
+      <span><strong>${totalCount}</strong> 本${filtered ? '符合条件' : '已上架馆藏'}</span>
+      <span><strong>${inProgress}</strong> 本在读${scopeSuffix}</span>
+      <span><strong>${totalNotes}</strong> 条划线笔记${scopeSuffix}</span>
+      ${shelfChip}`;
   }
 
   async function quickImportFiles(files: FileList | File[]) {
@@ -406,7 +408,8 @@ export function installLibraryPanel({ onRead, onLocate, onLibraryChanged, onOpen
       collection.replaceChildren(...options);
       collection.value = selectedCollection;
 
-      renderStats(response.items, response.total);
+      const filtered = Boolean(trimmed || collection.value || formatSelect.value || readingSelect.value);
+      renderStats(response.items, response.total, filtered);
       renderRecentBar(response.items);
 
       for (const book of response.items) {

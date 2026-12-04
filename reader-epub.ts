@@ -681,7 +681,15 @@ export function createEpubReader({ renderer, camera, invalidate, onClose, onView
       (_, assetName: string) => `src="${mediaPrefix}${assetName}${mediaSuffix}"`,
     );
     const startsWithSameHeading = new RegExp(`^\\s*<h1[^>]*>\\s*${chapter.title.replace(/[.*+?^${}()|[\]\\]/gu, '\\$&')}\\s*</h1>`, 'iu').test(hydratedHtml);
-    contentEl.innerHTML = startsWithSameHeading ? hydratedHtml : `<header class="epub-chapter-head"><h1>${chapter.title}</h1></header>${hydratedHtml}`;
+    contentEl.innerHTML = hydratedHtml;
+    if (!startsWithSameHeading) {
+      const head = document.createElement('header');
+      head.className = 'epub-chapter-head';
+      const h1 = document.createElement('h1');
+      h1.textContent = chapter.title;
+      head.append(h1);
+      contentEl.prepend(head);
+    }
     contentEl.scrollTop = 0;
     const plainChars = stripHtml(chapter.html).length;
     const estMinutes = Math.max(1, Math.round(plainChars / 420));

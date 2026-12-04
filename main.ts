@@ -64,15 +64,16 @@ function start() {
   world.setShadowsEnabled(quality !== 'performance');
   const wayfinder = createWayfinder(world.scene);
   const sfx = createSpatialAudio();
-  const post = createPostStack({
+  const buildPostStack = (preset: QualityPreset) => createPostStack({
     renderer,
     scene: world.scene,
     camera,
-    multisampling: quality === 'high' ? 4 : 0,
-    bloom: { threshold: 1.35, strength: 0.42, radius: 0.55, resolutionScale: quality === 'high' ? 0.75 : 0.5 },
+    multisampling: preset === 'high' ? 4 : 0,
+    bloom: { threshold: 1.35, strength: 0.42, radius: 0.55, resolutionScale: preset === 'high' ? 0.75 : 0.5 },
     vignette: 0.16,
     toneMapping: { mode: 'ACESFilmic', exposure: 1.08 },
   });
+  let post = buildPostStack(quality);
   let lastFrameDraws = 0;
   let lastFrameTriangles = 0;
 
@@ -399,11 +400,16 @@ function start() {
   // Graphics quality switcher (live DPR, shadows & postprocessing toggle)
   const qualityButtons = [...document.querySelectorAll<HTMLButtonElement>('[data-quality]')];
   function setQuality(next: QualityPreset) {
+    const prev = quality;
     quality = next;
     try { localStorage.setItem('stellar-library:quality', next); } catch {}
     const shadowsOn = next !== 'performance';
     renderer.shadowMap.enabled = shadowsOn;
     world.setShadowsEnabled(shadowsOn);
+    if ((prev === 'high') !== (next === 'high')) {
+      post.dispose();
+      post = buildPostStack(next);
+    }
     for (const btn of qualityButtons) {
       btn.setAttribute('aria-pressed', String(btn.dataset.quality === next));
     }
@@ -567,7 +573,7 @@ function start() {
   }
 
   document.addEventListener('keydown', event => {
-    if (libraryPanel?.active || spotlight?.active) return;
+    if (libraryPanel?.active || spotlight?.active || document.querySelector('dialog[open]')) return;
     if (epubReader?.active) { epubReader.keydown(event); return; }
     if (reader?.active) { reader.keydown(event); return; }
     if ((event.metaKey || event.ctrlKey) && event.key.toLowerCase() === 'k') {

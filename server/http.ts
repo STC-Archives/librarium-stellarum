@@ -51,9 +51,22 @@ function cachePut(key: string, entry: CachedBufferEntry): void {
 function negotiateEncoding(request: IncomingMessage): ContentEncoding {
   const header = request.headers['accept-encoding'];
   if (typeof header !== 'string') return 'identity';
-  const lower = header.toLowerCase();
-  if (/\bbr\b/u.test(lower)) return 'br';
-  if (/\bgzip\b/u.test(lower)) return 'gzip';
+  let brQ = 0;
+  let gzipQ = 0;
+  for (const rawPart of header.split(',')) {
+    const [tokenRaw, ...params] = rawPart.trim().toLowerCase().split(';');
+    const token = tokenRaw.trim();
+    if (token !== 'br' && token !== 'gzip') continue;
+    let q = 1;
+    for (const p of params) {
+      const m = /^\s*q\s*=\s*([01](?:\.\d+)?)\s*$/u.exec(p);
+      if (m) q = Number(m[1]);
+    }
+    if (token === 'br') brQ = q;
+    else if (token === 'gzip') gzipQ = q;
+  }
+  if (brQ > 0 && brQ >= gzipQ) return 'br';
+  if (gzipQ > 0) return 'gzip';
   return 'identity';
 }
 

@@ -36,7 +36,8 @@ type DeskBookEntry = {
 };
 
 type ShelfBookEntry = {
-  index: number;
+  chunkIndex: number;
+  localIndex: number;
   slotId: string;
   book?: LibraryBook;
   exhibit?: ExhibitRecord;
@@ -50,6 +51,16 @@ type ShelfBookEntry = {
   depth: number;
   pullAmount: number;
   worldPos: THREE.Vector3;
+};
+
+type ShelfBookChunk = {
+  bodyInstanced: THREE.InstancedMesh;
+  spineInstanced: THREE.InstancedMesh;
+  bodyMaterial: THREE.MeshStandardMaterial;
+  spineMaterial: THREE.MeshStandardMaterial;
+  spineGeometry: THREE.BufferGeometry;
+  atlas: THREE.CanvasTexture;
+  entries: ShelfBookEntry[];
 };
 
 type MergedBatch = {
@@ -342,11 +353,13 @@ export function createSanctuaryScene({ renderer }: { renderer: THREE.WebGLRender
   resources.add(assets);
 
   let envWarm = false;
+  let sceneDisposed = false;
   let nightEnv: THREE.Texture | null = null;
   let warmEnv: THREE.Texture | null = null;
   let fallbackEnv: THREE.WebGLRenderTarget | null = null;
   let warmEnvLoading = false;
   let onAssetReady: (() => void) | null = null;
+  let envIdleHandle: number | null = null;
 
   function ensureFallbackEnv(): THREE.Texture {
     if (!fallbackEnv) {
@@ -361,7 +374,10 @@ export function createSanctuaryScene({ renderer }: { renderer: THREE.WebGLRender
   }
 
   function startAsyncEnvironment() {
+    envIdleHandle = null;
+    if (sceneDisposed) return;
     void assets.loadEnvironment('assets/env/stellar-night.hdr').then(loaded => {
+      if (sceneDisposed) return;
       if (loaded) {
         nightEnv = loaded.texture;
         if (!envWarm) {
@@ -377,9 +393,9 @@ export function createSanctuaryScene({ renderer }: { renderer: THREE.WebGLRender
     });
   }
   if (typeof requestIdleCallback === 'function') {
-    requestIdleCallback(() => startAsyncEnvironment(), { timeout: 250 });
+    envIdleHandle = requestIdleCallback(() => startAsyncEnvironment(), { timeout: 250 });
   } else {
-    setTimeout(startAsyncEnvironment, 60);
+    envIdleHandle = window.setTimeout(startAsyncEnvironment, 60);
   }
 
   // Architectural PBR Palette (fast MeshStandardMaterial across all surfaces — no heavy clearcoat/physical glass ALU overhead)
@@ -986,13 +1002,13 @@ export function createSanctuaryScene({ renderer }: { renderer: THREE.WebGLRender
   const plateGeo = new THREE.PlaneGeometry(1.36, 0.17);
   plateGeo.setAttribute('aUvRect', new THREE.InstancedBufferAttribute(plateUvRects, 4));
   const plateMat = new THREE.MeshBasicMaterial({ map: nameplateAtlas });
-  plateMat.customProgramCacheKey = () => 'instanced-nameplate-atlas-v1';
+  plateMat.customProgramCacheKey = () => 'instanced-nameplate-atlas-v2';
   plateMat.onBeforeCompile = shader => {
     shader.vertexShader = shader.vertexShader
       .replace('#include <common>', '#include <common>\nattribute vec4 aUvRect;')
       .replace(
-        'vMapUv = ( mapTransform * vec3( MAP_UV, 1 ) ).xy;',
-        'vMapUv = aUvRect.xy + MAP_UV * aUvRect.zw;',
+        '#include <uv_vertex>',
+        '#include <uv_vertex>\n#ifdef USE_MAP\n  vMapUv = aUvRect.xy + MAP_UV * aUvRect.zw;\n#endif',
       );
   };
   resources.add(plateGeo);
@@ -1004,7 +1020,7 @@ export function createSanctuaryScene({ renderer }: { renderer: THREE.WebGLRender
   resources.add(trimGeo);
   resources.add(trimMat);
   const trimInstanced = new THREE.InstancedMesh(trimGeo, trimMat, BOOKSHELVES.length);
-  const plateOffsetMat = new THREE.Matrix4().makeTranslation(0, 2.84, 0.365);
+  const plateOffsetMat = new THREE.Matrix4().makeTranslation(0, 2.84, 0.395);
   const trimOffsetMat = new THREE.Matrix4().makeTranslation(0, 2.73, 0.36);
   const instTempMat = new THREE.Matrix4();
   const trimTempColor = new THREE.Color('#3b6d72');
@@ -1163,15 +1179,11 @@ export function createSanctuaryScene({ renderer }: { renderer: THREE.WebGLRender
   });
 
   // =========================================================================
-  // 6. PHYSICAL BOOKS: 4 FULL-COVER DESK BOOKS + INSTANCED 720-SLOT SPINE ATLAS
+  // 6. PHYSICAL BOOKS: 4 FULL-COVER DESK BOOKS + CHUNKED 720-SLOT SPINE ATLASES
   // =========================================================================
   const bookSlotMap = new Map<string, { floor: FloorIndex; position: THREE.Vector3; label: string }>();
-  let shelfBodyInstanced: THREE.InstancedMesh | null = null;
-  let shelfSpineInstanced: THREE.InstancedMesh | null = null;
-  let shelfSpineMaterial: THREE.MeshStandardMaterial | null = null;
-  let shelfBodyMaterial: THREE.MeshStandardMaterial | null = null;
-  let shelfSpineGeometry: THREE.BufferGeometry | null = null;
-  let shelfSpineAtlas: THREE.CanvasTexture | null = null;
+  const shelfBookChunks: ShelfBookChunk[] = [];
+  const SPINES_PER_ATLAS = 128;
 
   const bookTempMat = new THREE.Matrix4();
   const bookLocalMat = new THREE.Matrix4();
@@ -1180,7 +1192,8 @@ export function createSanctuaryScene({ renderer }: { renderer: THREE.WebGLRender
   const bookScale = new THREE.Vector3();
 
   function setShelfBookMatrix(entry: ShelfBookEntry) {
-    if (!shelfBodyInstanced || !shelfSpineInstanced) return;
+    const chunk = shelfBookChunks[entry.chunkIndex];
+    if (!chunk) return;
     const z = entry.baseLocalZ + entry.pullAmount * 0.16;
 
     // Body box
@@ -1188,14 +1201,14 @@ export function createSanctuaryScene({ renderer }: { renderer: THREE.WebGLRender
     bookScale.set(entry.thickness, entry.height, entry.depth);
     bookLocalMat.compose(bookPos, bookQuat, bookScale);
     bookTempMat.multiplyMatrices(entry.anchorMatrix, bookLocalMat);
-    shelfBodyInstanced.setMatrixAt(entry.index, bookTempMat);
+    chunk.bodyInstanced.setMatrixAt(entry.localIndex, bookTempMat);
 
     // Outward spine label plane flush with +Z face of book
     bookPos.set(entry.localX, entry.localY, z + entry.depth * 0.5 + 0.0015);
     bookScale.set(entry.thickness * 0.96, entry.height * 0.96, 1);
     bookLocalMat.compose(bookPos, bookQuat, bookScale);
     bookTempMat.multiplyMatrices(entry.anchorMatrix, bookLocalMat);
-    shelfSpineInstanced.setMatrixAt(entry.index, bookTempMat);
+    chunk.spineInstanced.setMatrixAt(entry.localIndex, bookTempMat);
   }
 
   function clearPhysicalBooks() {
@@ -1207,24 +1220,17 @@ export function createSanctuaryScene({ renderer }: { renderer: THREE.WebGLRender
     }
     deskBooks.length = 0;
 
-    if (shelfBodyInstanced) {
-      shelfBodyInstanced.removeFromParent();
-      shelfBodyInstanced.dispose();
-      shelfBodyInstanced = null;
+    for (const chunk of shelfBookChunks) {
+      chunk.bodyInstanced.removeFromParent();
+      chunk.bodyInstanced.dispose();
+      chunk.spineInstanced.removeFromParent();
+      chunk.spineInstanced.dispose();
+      chunk.spineGeometry.dispose();
+      chunk.spineMaterial.dispose();
+      chunk.bodyMaterial.dispose();
+      chunk.atlas.dispose();
     }
-    if (shelfSpineInstanced) {
-      shelfSpineInstanced.removeFromParent();
-      shelfSpineInstanced.dispose();
-      shelfSpineInstanced = null;
-    }
-    shelfSpineGeometry?.dispose();
-    shelfSpineGeometry = null;
-    shelfSpineMaterial?.dispose();
-    shelfSpineMaterial = null;
-    shelfBodyMaterial?.dispose();
-    shelfBodyMaterial = null;
-    shelfSpineAtlas?.dispose();
-    shelfSpineAtlas = null;
+    shelfBookChunks.length = 0;
     shelfBooks.length = 0;
 
     for (const tex of bookTextures) tex.dispose();
@@ -1236,6 +1242,7 @@ export function createSanctuaryScene({ renderer }: { renderer: THREE.WebGLRender
     const img = new Image();
     img.decoding = 'async';
     img.onload = () => {
+      if (sceneDisposed) return;
       const tex = new THREE.Texture(img);
       tex.colorSpace = THREE.SRGBColorSpace;
       tex.needsUpdate = true;
@@ -1269,68 +1276,85 @@ export function createSanctuaryScene({ renderer }: { renderer: THREE.WebGLRender
   ) {
     if (specs.length === 0) return;
 
-    const { texture, uvRects } = buildSpineAtlas(specs);
-    shelfSpineAtlas = texture;
-
-    shelfBodyMaterial = new THREE.MeshStandardMaterial({
-      color: '#ffffff',
-      roughness: 0.58,
-      metalness: 0.08,
-    });
-
-    shelfSpineMaterial = new THREE.MeshStandardMaterial({
-      map: texture,
-      roughness: 0.45,
-      metalness: 0.1,
-    });
-    shelfSpineMaterial.customProgramCacheKey = () => 'instanced-spine-atlas-v1';
-    shelfSpineMaterial.onBeforeCompile = shader => {
-      shader.vertexShader = shader.vertexShader
-        .replace('#include <common>', '#include <common>\nattribute vec4 aUvRect;')
-        .replace(
-          'vMapUv = ( mapTransform * vec3( MAP_UV, 1 ) ).xy;',
-          'vMapUv = aUvRect.xy + MAP_UV * aUvRect.zw;',
-        );
-    };
-
-    shelfSpineGeometry = new THREE.PlaneGeometry(1, 1);
-    shelfSpineGeometry.setAttribute('aUvRect', new THREE.InstancedBufferAttribute(uvRects, 4));
-
-    shelfBodyInstanced = new THREE.InstancedMesh(UNIT_BOX, shelfBodyMaterial, specs.length);
-    shelfBodyInstanced.receiveShadow = true;
-    shelfSpineInstanced = new THREE.InstancedMesh(shelfSpineGeometry, shelfSpineMaterial, specs.length);
-    shelfSpineInstanced.receiveShadow = true;
-
     const tempColor = new THREE.Color();
-    specs.forEach((s, index) => {
-      const entry: ShelfBookEntry = {
-        index,
-        slotId: s.slotId,
-        book: s.book,
-        exhibit: s.exhibit,
-        interactable: s.interactable,
-        anchorMatrix: s.anchor.matrixWorld.clone(),
-        localX: s.localX,
-        localY: s.localY,
-        baseLocalZ: s.baseLocalZ,
-        thickness: s.thickness,
-        height: s.height,
-        depth: s.depth,
-        pullAmount: 0,
-        worldPos: s.worldPos,
-      };
-      shelfBooks.push(entry);
-      setShelfBookMatrix(entry);
-      tempColor.set(s.bg);
-      shelfBodyInstanced!.setColorAt(index, tempColor);
-    });
+    for (let offset = 0; offset < specs.length; offset += SPINES_PER_ATLAS) {
+      const slice = specs.slice(offset, offset + SPINES_PER_ATLAS);
+      const chunkIndex = shelfBookChunks.length;
+      const { texture, uvRects } = buildSpineAtlas(slice);
 
-    shelfBodyInstanced.instanceMatrix.needsUpdate = true;
-    if (shelfBodyInstanced.instanceColor) shelfBodyInstanced.instanceColor.needsUpdate = true;
-    shelfSpineInstanced.instanceMatrix.needsUpdate = true;
-    shelfBodyInstanced.computeBoundingSphere();
-    shelfSpineInstanced.computeBoundingSphere();
-    scene.add(shelfBodyInstanced, shelfSpineInstanced);
+      const bodyMaterial = new THREE.MeshStandardMaterial({
+        color: '#ffffff',
+        roughness: 0.58,
+        metalness: 0.08,
+      });
+
+      const spineMaterial = new THREE.MeshStandardMaterial({
+        map: texture,
+        roughness: 0.45,
+        metalness: 0.1,
+      });
+      spineMaterial.customProgramCacheKey = () => 'instanced-spine-atlas-v2';
+      spineMaterial.onBeforeCompile = shader => {
+        shader.vertexShader = shader.vertexShader
+          .replace('#include <common>', '#include <common>\nattribute vec4 aUvRect;')
+          .replace(
+            '#include <uv_vertex>',
+            '#include <uv_vertex>\n#ifdef USE_MAP\n  vMapUv = aUvRect.xy + MAP_UV * aUvRect.zw;\n#endif',
+          );
+      };
+
+      const spineGeometry = new THREE.PlaneGeometry(1, 1);
+      spineGeometry.setAttribute('aUvRect', new THREE.InstancedBufferAttribute(uvRects, 4));
+
+      const bodyInstanced = new THREE.InstancedMesh(UNIT_BOX, bodyMaterial, slice.length);
+      bodyInstanced.receiveShadow = true;
+      const spineInstanced = new THREE.InstancedMesh(spineGeometry, spineMaterial, slice.length);
+      spineInstanced.receiveShadow = true;
+
+      const chunkEntries: ShelfBookEntry[] = [];
+      const chunk: ShelfBookChunk = {
+        bodyInstanced,
+        spineInstanced,
+        bodyMaterial,
+        spineMaterial,
+        spineGeometry,
+        atlas: texture,
+        entries: chunkEntries,
+      };
+      shelfBookChunks.push(chunk);
+
+      slice.forEach((s, localIndex) => {
+        const entry: ShelfBookEntry = {
+          chunkIndex,
+          localIndex,
+          slotId: s.slotId,
+          book: s.book,
+          exhibit: s.exhibit,
+          interactable: s.interactable,
+          anchorMatrix: s.anchor.matrixWorld.clone(),
+          localX: s.localX,
+          localY: s.localY,
+          baseLocalZ: s.baseLocalZ,
+          thickness: s.thickness,
+          height: s.height,
+          depth: s.depth,
+          pullAmount: 0,
+          worldPos: s.worldPos,
+        };
+        chunkEntries.push(entry);
+        shelfBooks.push(entry);
+        setShelfBookMatrix(entry);
+        tempColor.set(s.bg);
+        bodyInstanced.setColorAt(localIndex, tempColor);
+      });
+
+      bodyInstanced.instanceMatrix.needsUpdate = true;
+      if (bodyInstanced.instanceColor) bodyInstanced.instanceColor.needsUpdate = true;
+      spineInstanced.instanceMatrix.needsUpdate = true;
+      bodyInstanced.computeBoundingSphere();
+      spineInstanced.computeBoundingSphere();
+      scene.add(bodyInstanced, spineInstanced);
+    }
   }
 
   function populateLibraryBooks(books: LibraryBook[]) {
@@ -1535,16 +1559,17 @@ export function createSanctuaryScene({ renderer }: { renderer: THREE.WebGLRender
         nearCandidates.push(obj);
       }
     }
-    if (shelfBodyInstanced && Math.abs(origin.y - (FLOORS[1].y + 1.56)) < 3.4) {
-      nearCandidates.push(shelfBodyInstanced);
+    if (shelfBookChunks.length > 0 && Math.abs(origin.y - (FLOORS[1].y + 1.56)) < 3.4) {
+      for (const chunk of shelfBookChunks) nearCandidates.push(chunk.bodyInstanced);
     }
     if (nearCandidates.length === 0) return null;
 
     const hits = raycaster.intersectObjects(nearCandidates, false);
     const hit = hits[0];
     if (!hit) return null;
-    if (hit.object === shelfBodyInstanced && typeof hit.instanceId === 'number') {
-      return shelfBooks[hit.instanceId]?.interactable ?? null;
+    if (typeof hit.instanceId === 'number') {
+      const chunk = shelfBookChunks.find(c => c.bodyInstanced === hit.object);
+      if (chunk) return chunk.entries[hit.instanceId]?.interactable ?? null;
     }
     return (hit.object.userData.interactable as InteractableKind | undefined) ?? null;
   }
@@ -1608,7 +1633,7 @@ export function createSanctuaryScene({ renderer }: { renderer: THREE.WebGLRender
       }
     }
 
-    let instancedDirty = false;
+    const dirtyChunks = new Set<number>();
     for (const item of shelfBooks) {
       const isHovered = item.slotId === hoveredSlotId;
       const isTargeted = highlightedBookId !== null && item.book?.id === highlightedBookId;
@@ -1616,13 +1641,15 @@ export function createSanctuaryScene({ renderer }: { renderer: THREE.WebGLRender
       if (isTargeted || Math.abs(item.pullAmount - want) > 0.005) {
         item.pullAmount += (want - item.pullAmount) * Math.min(1, dt * 12);
         setShelfBookMatrix(item);
-        instancedDirty = true;
+        dirtyChunks.add(item.chunkIndex);
         dirty = true;
       }
     }
-    if (instancedDirty && shelfBodyInstanced && shelfSpineInstanced) {
-      shelfBodyInstanced.instanceMatrix.needsUpdate = true;
-      shelfSpineInstanced.instanceMatrix.needsUpdate = true;
+    for (const chunkIdx of dirtyChunks) {
+      const chunk = shelfBookChunks[chunkIdx];
+      if (!chunk) continue;
+      chunk.bodyInstanced.instanceMatrix.needsUpdate = true;
+      chunk.spineInstanced.instanceMatrix.needsUpdate = true;
     }
 
     if (!paused && dt > 0) {
@@ -1659,6 +1686,12 @@ export function createSanctuaryScene({ renderer }: { renderer: THREE.WebGLRender
     setShadowsEnabled,
     update,
     dispose() {
+      sceneDisposed = true;
+      if (envIdleHandle !== null) {
+        if (typeof cancelIdleCallback === 'function') cancelIdleCallback(envIdleHandle);
+        else clearTimeout(envIdleHandle);
+        envIdleHandle = null;
+      }
       clearPhysicalBooks();
       scene.traverse(obj => {
         const { geometry, material } = obj as Partial<THREE.Mesh>;

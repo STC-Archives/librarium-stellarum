@@ -141,7 +141,7 @@ export function createSpotlight({
         book,
         run: locateOnly => {
           if (locateOnly) { onLocateBook(book); return; }
-          return onReadBook(book, book.readingPage ?? undefined);
+          return onReadBook(book);
         },
       });
     }
@@ -169,9 +169,9 @@ export function createSpotlight({
     renderList();
 
     clearTimeout(ftsTimer);
+    const token = ++ftsGen;
     const trimmed = raw.trim();
     if (trimmed.length < 2) return;
-    const token = ++ftsGen;
     ftsTimer = window.setTimeout(async () => {
       try {
         const res = await client.searchFullText(trimmed);

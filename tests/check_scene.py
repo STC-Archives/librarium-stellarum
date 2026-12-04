@@ -219,11 +219,15 @@ def main() -> None:
                 check(state['shelfCapacity'] == 720, '2F sanctuary provides 720 physical shelf slots')
                 page.screenshot(path=str(OUT / 'sanctuary-1f.png'))
 
-                # 2. Teleport to 2F & 3F, verify floor badge and elevator motion
+                # 2. Teleport to 2F & 3F, verify floor badge, close-up shelf atlas, and elevator motion
                 page.evaluate('window.__sanctuary.teleport(0, 5.4, 8.4, 0, -0.05)')
                 page.wait_for_timeout(250)
                 state_2f = page.evaluate('window.__sanctuary.getState()')
                 check(state_2f['fps']['floor'] == 1 and page.locator('#hud-floor-code').text_content() == '2F', 'Teleport to 2F updates floor HUD to 2F')
+                # Stand right in front of Bay 01 (angle -2.92) on 2F to visually verify Spine Atlas & Nameplate Atlas
+                page.evaluate('window.__sanctuary.teleport(-3.2, 5.4, 14.4, 2.92, 0.05)')
+                page.wait_for_timeout(300)
+                page.screenshot(path=str(OUT / 'sanctuary-2f-shelves.png'))
 
                 page.evaluate('window.__sanctuary.callElevator(2)')
                 page.wait_for_function('window.__sanctuary.getState().elevator.y > 10.5', timeout=15000)
@@ -322,6 +326,12 @@ def main() -> None:
                 page.wait_for_function('document.querySelector("#epub-bookmark")?.getAttribute("aria-pressed") === "true"', timeout=5000)
                 page.click('#epub-notes-toggle')
                 check(page.locator('#epub-notes .reader-note-card').count() == 1, 'EPUB notes sidebar renders saved highlight card')
+                # Open inline note dialog, press Escape, and verify ONLY the dialog closes while EPUB reader stays open
+                page.locator('#epub-notes .reader-note-card button', has_text='编辑').click()
+                page.wait_for_selector('#stellar-note-dialog[open]', timeout=5000)
+                page.keyboard.press('Escape')
+                page.wait_for_function('document.querySelectorAll("#stellar-note-dialog[open]").length === 0', timeout=5000)
+                check(page.locator('#epub-reader').is_visible(), 'Escape inside note dialog closes dialog without closing EPUB reader')
                 page.screenshot(path=str(OUT / 'reader-epub-notes.png'))
 
                 # EPUB in-book full-text search & immersive chrome toggle

@@ -43,7 +43,10 @@ export function createAssetPipeline(renderer: THREE.WebGLRenderer) {
     return dracoAttached;
   }
 
+  let disposed = false;
+
   function loadEnvironment(relativePath: string): Promise<LoadedEnvironment | null> {
+    if (disposed) return Promise.resolve(null);
     const key = assetUrl(relativePath);
     const existing = envCache.get(key);
     if (existing) return existing;
@@ -51,9 +54,17 @@ export function createAssetPipeline(renderer: THREE.WebGLRenderer) {
     const promise = (async () => {
       try {
         const hdr = await hdrLoader.loadAsync(key);
+        if (disposed) {
+          hdr.dispose();
+          return null;
+        }
         hdr.mapping = THREE.EquirectangularReflectionMapping;
         const target = getPmrem().fromEquirectangular(hdr);
         hdr.dispose();
+        if (disposed) {
+          target.dispose();
+          return null;
+        }
         const entry: LoadedEnvironment = {
           texture: target.texture,
           dispose() { target.dispose(); },
@@ -94,6 +105,7 @@ export function createAssetPipeline(renderer: THREE.WebGLRenderer) {
     loadEnvironment,
     loadGltf,
     dispose() {
+      disposed = true;
       pmrem?.dispose();
       pmrem = null;
       dracoDisposable?.dispose();
