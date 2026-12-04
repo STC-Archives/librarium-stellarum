@@ -40,7 +40,7 @@ export function createProceduralMaps(maxAnisotropy: number): ProceduralMaterialM
   const rand = makeSeededRandom(4219);
   const owned: THREE.CanvasTexture[] = [];
 
-  // Stone deck: subtle dark slate slabs with bevel joints and mineral variation.
+  // Stone deck: direct ImageData pixel fill avoids thousands of per-grain Canvas2D draw calls.
   const stoneSize = 256;
   const stoneColorCanvas = document.createElement('canvas');
   const stoneBumpCanvas = document.createElement('canvas');
@@ -52,100 +52,106 @@ export function createProceduralMaps(maxAnisotropy: number): ProceduralMaterialM
   const bumpCtx = stoneBumpCanvas.getContext('2d')!;
   const roughCtx = stoneRoughCanvas.getContext('2d')!;
 
-  colorCtx.fillStyle = '#182b37';
-  colorCtx.fillRect(0, 0, stoneSize, stoneSize);
-  bumpCtx.fillStyle = '#888888';
-  bumpCtx.fillRect(0, 0, stoneSize, stoneSize);
-  roughCtx.fillStyle = '#929292';
-  roughCtx.fillRect(0, 0, stoneSize, stoneSize);
+  const colorImg = colorCtx.createImageData(stoneSize, stoneSize);
+  const bumpImg = bumpCtx.createImageData(stoneSize, stoneSize);
+  const roughImg = roughCtx.createImageData(stoneSize, stoneSize);
+  const cData = colorImg.data;
+  const bData = bumpImg.data;
+  const rData = roughImg.data;
 
   const tiles = 4;
   const tileStep = stoneSize / tiles;
-  for (let ty = 0; ty < tiles; ty++) {
-    for (let tx = 0; tx < tiles; tx++) {
-      const shade = Math.floor((rand() - 0.5) * 14);
-      colorCtx.fillStyle = `rgb(${23 + shade}, ${42 + shade}, ${53 + shade})`;
-      colorCtx.fillRect(tx * tileStep + 2, ty * tileStep + 2, tileStep - 4, tileStep - 4);
-      const roughVal = Math.floor(124 + rand() * 44);
-      roughCtx.fillStyle = `rgb(${roughVal}, ${roughVal}, ${roughVal})`;
-      roughCtx.fillRect(tx * tileStep + 2, ty * tileStep + 2, tileStep - 4, tileStep - 4);
-    }
-  }
-  for (let i = 0; i < 1600; i++) {
-    const x = Math.floor(rand() * stoneSize);
-    const y = Math.floor(rand() * stoneSize);
-    const w = 1 + Math.floor(rand() * 3);
-    const bright = rand() > 0.5;
-    colorCtx.fillStyle = bright ? 'rgba(155,195,205,0.05)' : 'rgba(5,12,18,0.08)';
-    colorCtx.fillRect(x, y, w, 1);
-    bumpCtx.fillStyle = bright ? 'rgba(215,215,215,0.16)' : 'rgba(55,55,55,0.18)';
-    bumpCtx.fillRect(x, y, w, 1);
-    roughCtx.fillStyle = bright ? 'rgba(200,200,200,0.12)' : 'rgba(90,90,90,0.12)';
-    roughCtx.fillRect(x, y, w, 1);
-  }
-  bumpCtx.strokeStyle = '#323232';
-  bumpCtx.lineWidth = 2;
-  roughCtx.strokeStyle = '#c8c8c8';
-  roughCtx.lineWidth = 2;
-  colorCtx.strokeStyle = 'rgba(7, 16, 23, 0.72)';
-  colorCtx.lineWidth = 2;
-  for (let i = 0; i <= tiles; i++) {
-    const pos = i * tileStep;
-    for (const ctx of [colorCtx, bumpCtx, roughCtx]) {
-      ctx.beginPath(); ctx.moveTo(pos, 0); ctx.lineTo(pos, stoneSize); ctx.stroke();
-      ctx.beginPath(); ctx.moveTo(0, pos); ctx.lineTo(stoneSize, pos); ctx.stroke();
-    }
+  const tileShades = new Int16Array(tiles * tiles);
+  const tileRoughs = new Uint8Array(tiles * tiles);
+  for (let i = 0; i < tiles * tiles; i++) {
+    tileShades[i] = Math.floor((rand() - 0.5) * 14);
+    tileRoughs[i] = Math.floor(124 + rand() * 44);
   }
 
-  // Brushed architectural metal: directional grain + slight roughness streaks.
-  const metalSize = 256;
+  for (let y = 0; y < stoneSize; y++) {
+    const ty = (y / tileStep) | 0;
+    const localY = y - ty * tileStep;
+    const jointY = localY <= 1 || localY >= tileStep - 1;
+    for (let x = 0; x < stoneSize; x++) {
+      const tx = (x / tileStep) | 0;
+      const localX = x - tx * tileStep;
+      const joint = jointY || localX <= 1 || localX >= tileStep - 1;
+      const off = (y * stoneSize + x) * 4;
+      if (joint) {
+        cData[off] = 10; cData[off + 1] = 20; cData[off + 2] = 28; cData[off + 3] = 255;
+        bData[off] = bData[off + 1] = bData[off + 2] = 50; bData[off + 3] = 255;
+        rData[off] = rData[off + 1] = rData[off + 2] = 200; rData[off + 3] = 255;
+      } else {
+        const ti = ty * tiles + tx;
+        const shade = tileShades[ti];
+        const grain = ((rand() - 0.5) * 10) | 0;
+        cData[off] = Math.max(0, Math.min(255, 23 + shade + grain));
+        cData[off + 1] = Math.max(0, Math.min(255, 42 + shade + grain));
+        cData[off + 2] = Math.max(0, Math.min(255, 53 + shade + grain));
+        cData[off + 3] = 255;
+        const bVal = Math.max(0, Math.min(255, 136 + grain * 3));
+        bData[off] = bData[off + 1] = bData[off + 2] = bVal; bData[off + 3] = 255;
+        const rVal = Math.max(0, Math.min(255, tileRoughs[ti] + grain * 2));
+        rData[off] = rData[off + 1] = rData[off + 2] = rVal; rData[off + 3] = 255;
+      }
+    }
+  }
+  colorCtx.putImageData(colorImg, 0, 0);
+  bumpCtx.putImageData(bumpImg, 0, 0);
+  roughCtx.putImageData(roughImg, 0, 0);
+
+  // Brushed architectural metal: single-pass horizontal scanline ImageData.
+  const metalSize = 128;
   const metalBumpCanvas = document.createElement('canvas');
   const metalRoughCanvas = document.createElement('canvas');
   metalBumpCanvas.width = metalRoughCanvas.width = metalSize;
   metalBumpCanvas.height = metalRoughCanvas.height = metalSize;
   const mbCtx = metalBumpCanvas.getContext('2d')!;
   const mrCtx = metalRoughCanvas.getContext('2d')!;
-  mbCtx.fillStyle = '#808080'; mbCtx.fillRect(0, 0, metalSize, metalSize);
-  mrCtx.fillStyle = '#787878'; mrCtx.fillRect(0, 0, metalSize, metalSize);
+  const mbImg = mbCtx.createImageData(metalSize, metalSize);
+  const mrImg = mrCtx.createImageData(metalSize, metalSize);
   for (let y = 0; y < metalSize; y++) {
-    const v = Math.floor(110 + rand() * 38);
-    mbCtx.fillStyle = `rgb(${v},${v},${v})`;
-    mbCtx.fillRect(0, y, metalSize, 1);
-    const rv = Math.floor(92 + rand() * 54);
-    mrCtx.fillStyle = `rgb(${rv},${rv},${rv})`;
-    mrCtx.fillRect(0, y, metalSize, 1);
+    const baseB = (112 + rand() * 34) | 0;
+    const baseR = (96 + rand() * 48) | 0;
+    for (let x = 0; x < metalSize; x++) {
+      const streak = ((rand() - 0.5) * 14) | 0;
+      const off = (y * metalSize + x) * 4;
+      const bv = Math.max(0, Math.min(255, baseB + streak));
+      const rv = Math.max(0, Math.min(255, baseR + streak));
+      mbImg.data[off] = mbImg.data[off + 1] = mbImg.data[off + 2] = bv; mbImg.data[off + 3] = 255;
+      mrImg.data[off] = mrImg.data[off + 1] = mrImg.data[off + 2] = rv; mrImg.data[off + 3] = 255;
+    }
   }
-  for (let i = 0; i < 420; i++) {
-    const x = rand() * metalSize, y = rand() * metalSize, len = 18 + rand() * 70;
-    const tone = rand() > 0.5 ? 'rgba(220,220,220,0.14)' : 'rgba(40,40,40,0.14)';
-    mbCtx.fillStyle = tone; mbCtx.fillRect(x, y, len, 1);
-    mrCtx.fillStyle = tone; mrCtx.fillRect(x, y, len, 1);
-  }
+  mbCtx.putImageData(mbImg, 0, 0);
+  mrCtx.putImageData(mrImg, 0, 0);
 
   // Satin brass bump: finer horizontal polish lines.
   const brassCanvas = document.createElement('canvas');
-  brassCanvas.width = brassCanvas.height = 128;
+  brassCanvas.width = brassCanvas.height = 64;
   const brassCtx = brassCanvas.getContext('2d')!;
-  brassCtx.fillStyle = '#808080'; brassCtx.fillRect(0, 0, 128, 128);
-  for (let y = 0; y < 128; y++) {
-    const v = Math.floor(118 + rand() * 22);
-    brassCtx.fillStyle = `rgb(${v},${v},${v})`;
-    brassCtx.fillRect(0, y, 128, 1);
+  const brassImg = brassCtx.createImageData(64, 64);
+  for (let y = 0; y < 64; y++) {
+    const v = (118 + rand() * 22) | 0;
+    for (let x = 0; x < 64; x++) {
+      const off = (y * 64 + x) * 4;
+      brassImg.data[off] = brassImg.data[off + 1] = brassImg.data[off + 2] = v; brassImg.data[off + 3] = 255;
+    }
   }
+  brassCtx.putImageData(brassImg, 0, 0);
 
   // Woven bookbinding cloth bump.
   const clothCanvas = document.createElement('canvas');
-  clothCanvas.width = clothCanvas.height = 128;
+  clothCanvas.width = clothCanvas.height = 64;
   const clothCtx = clothCanvas.getContext('2d')!;
-  clothCtx.fillStyle = '#7c7c7c'; clothCtx.fillRect(0, 0, 128, 128);
-  for (let y = 0; y < 128; y += 2) {
-    clothCtx.fillStyle = y % 4 === 0 ? 'rgba(210,210,210,0.18)' : 'rgba(55,55,55,0.18)';
-    clothCtx.fillRect(0, y, 128, 1);
+  const clothImg = clothCtx.createImageData(64, 64);
+  for (let y = 0; y < 64; y++) {
+    for (let x = 0; x < 64; x++) {
+      const off = (y * 64 + x) * 4;
+      const v = 124 + (y % 4 === 0 ? 18 : -10) + (x % 4 === 0 ? 14 : -8);
+      clothImg.data[off] = clothImg.data[off + 1] = clothImg.data[off + 2] = v; clothImg.data[off + 3] = 255;
+    }
   }
-  for (let x = 0; x < 128; x += 2) {
-    clothCtx.fillStyle = x % 4 === 0 ? 'rgba(200,200,200,0.14)' : 'rgba(60,60,60,0.14)';
-    clothCtx.fillRect(x, 0, 1, 128);
-  }
+  clothCtx.putImageData(clothImg, 0, 0);
 
   const stoneColor = tileTexture(stoneColorCanvas, 18, 18, maxAnisotropy, true);
   const stoneBump = tileTexture(stoneBumpCanvas, 18, 18, maxAnisotropy);

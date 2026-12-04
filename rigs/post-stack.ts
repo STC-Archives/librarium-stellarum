@@ -22,15 +22,16 @@ const TONE_MAPPING_MODES = { ACESFilmic: ToneMappingMode.ACES_FILMIC, AgX: ToneM
 
 export type PostStackOptions = {
   renderer: WebGLRenderer; scene: Scene; camera: Camera;
-  bloom?: { threshold: number; strength: number; radius: number };
+  multisampling?: number;
+  bloom?: { threshold: number; strength: number; radius: number; resolutionScale?: number };
   /** Darkness 0..1; 0 disables the effect. */
   vignette?: number;
   dof?: { focusDistance: number; focusRange: number; bokehScale?: number } | null;
   toneMapping?: { mode: keyof typeof TONE_MAPPING_MODES; exposure: number } | null;
 };
 
-export function createPostStack({ renderer, scene, camera, bloom, vignette = 0, dof = null, toneMapping = null }: PostStackOptions) {
-  const composer = new EffectComposer(renderer, { frameBufferType: HalfFloatType });
+export function createPostStack({ renderer, scene, camera, multisampling = 0, bloom, vignette = 0, dof = null, toneMapping = null }: PostStackOptions) {
+  const composer = new EffectComposer(renderer, { frameBufferType: HalfFloatType, multisampling });
   composer.addPass(new RenderPass(scene, camera));
   const effects: { bloom?: BloomEffect; vignette?: VignetteEffect; dof?: DepthOfFieldEffect; toneMapping?: ToneMappingEffect } = {};
   if (bloom) {
@@ -39,7 +40,8 @@ export function createPostStack({ renderer, scene, camera, bloom, vignette = 0, 
       luminanceSmoothing: 0.08,
       intensity: bloom.strength,
       radius: bloom.radius,
-      mipmapBlur: true
+      mipmapBlur: true,
+      resolutionScale: bloom.resolutionScale ?? 0.5,
     });
   }
   if (vignette > 0) effects.vignette = new VignetteEffect({ offset: 0.35, darkness: vignette });

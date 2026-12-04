@@ -45,6 +45,7 @@ export function createFpsController({
   camera,
   canvas,
   colliderMeshes,
+  colliderGeometries = [],
   getElevator,
   blocked,
   reducedMotion,
@@ -58,6 +59,7 @@ export function createFpsController({
   camera: THREE.PerspectiveCamera;
   canvas: HTMLCanvasElement;
   colliderMeshes: THREE.Mesh[];
+  colliderGeometries?: THREE.BufferGeometry[];
   getElevator: () => ElevatorState;
   blocked: () => boolean;
   reducedMotion: MediaQueryList;
@@ -68,18 +70,26 @@ export function createFpsController({
   onCallElevatorFloor?: (floor: FloorIndex) => void;
   onStandUp?: () => void;
 }) {
-  // Build merged static collision BVH from all architectural floor, wall, rail, and stair ramp meshes.
+  // Build merged static collision BVH from all architectural floor, wall, rail, and stair ramp geometries.
   const worldGeos: THREE.BufferGeometry[] = [];
   for (const mesh of colliderMeshes) {
     mesh.updateWorldMatrix(true, false);
     const cloned = mesh.geometry.index ? mesh.geometry.toNonIndexed() : mesh.geometry.clone();
     cloned.applyMatrix4(mesh.matrixWorld);
-    // Keep only position attribute for fast BVH triangle tests.
     for (const attr of Object.keys(cloned.attributes)) {
       if (attr !== 'position') cloned.deleteAttribute(attr);
     }
     worldGeos.push(cloned);
   }
+  for (const rawGeo of colliderGeometries) {
+    const g = rawGeo.index ? rawGeo.toNonIndexed() : rawGeo;
+    for (const attr of Object.keys(g.attributes)) {
+      if (attr !== 'position') g.deleteAttribute(attr);
+    }
+    worldGeos.push(g);
+    if (g !== rawGeo) rawGeo.dispose();
+  }
+  colliderGeometries.length = 0;
   const merged = mergeGeometries(worldGeos, false);
   for (const geo of worldGeos) geo.dispose();
   const bvh = new MeshBVH(merged);

@@ -11,12 +11,13 @@ export default defineConfig({
       output: {
         codeSplitting: {
           groups: [
-            { name: 'vendor-pdfjs', test: /pdfjs-dist/, priority: 50, minSize: 0 },
-            { name: 'vendor-pdfium', test: /@embedpdf[\\/]pdfium/, priority: 45, minSize: 0 },
-            { name: 'vendor-three-core', test: /three\.core\.js/, priority: 40, minSize: 0 },
-            { name: 'vendor-three-gl', test: /three\.module\.js/, priority: 35, minSize: 0 },
-            { name: 'vendor-three-addons', test: /three[\\/]examples/, priority: 30, minSize: 0 },
-            { name: 'vendor-postfx', test: /(?:postprocessing|three-mesh-bvh)/, priority: 25, minSize: 0 },
+            { name: 'vite-preload', test: /preload-helper/, priority: 100, minSize: 0 },
+            { name: 'vendor-pdfjs', test: /node_modules[\\/]pdfjs-dist[\\/]/, priority: 50, minSize: 0 },
+            { name: 'vendor-pdfium', test: /node_modules[\\/]@embedpdf[\\/]pdfium[\\/]/, priority: 45, minSize: 0 },
+            { name: 'vendor-three-core', test: /node_modules[\\/]three[\\/]build[\\/]three\.core\.js/, priority: 40, minSize: 0 },
+            { name: 'vendor-three-gl', test: /node_modules[\\/]three[\\/]build[\\/]three\.module\.js/, priority: 35, minSize: 0 },
+            { name: 'vendor-three-addons', test: /node_modules[\\/]three[\\/]examples[\\/]/, priority: 30, minSize: 0 },
+            { name: 'vendor-postfx', test: /node_modules[\\/](?:postprocessing|three-mesh-bvh)[\\/]/, priority: 25, minSize: 0 },
           ],
         },
       },

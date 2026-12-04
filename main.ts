@@ -9,6 +9,7 @@ import { createSpatialAudio } from './spatial-audio';
 import { BUILDING, FLOORS, type FloorIndex } from './architecture-layout';
 import { $, announce } from './dom';
 import { installMusicPlayer } from './music-player';
+import { LibraryClient } from './library-client';
 import type { createReader } from './reader';
 import type { createEpubReader } from './reader-epub';
 import type { LibraryBook } from './library-contract';
@@ -30,14 +31,27 @@ function start() {
   const canvas = $<HTMLCanvasElement>('#world');
   const viewport = canvas.parentElement!;
   const reducedMotion = matchMedia('(prefers-reduced-motion: reduce)');
+  const libraryClient = new LibraryClient();
 
-  const renderer = new THREE.WebGLRenderer({ canvas, antialias: true, powerPreference: 'high-performance' });
+  type QualityPreset = 'high' | 'balanced' | 'performance';
+  let quality: QualityPreset = (() => {
+    try {
+      const saved = localStorage.getItem('stellar-library:quality');
+      if (saved === 'high' || saved === 'balanced' || saved === 'performance') return saved;
+    } catch {}
+    return 'balanced';
+  })();
+
+  // Start fetching personal books immediately in parallel with WebGL & BVH initialization
+  const initialBooksPromise = libraryClient.books({ published: 'true', page: 1, pageSize: 720 }).catch(() => null);
+
+  const renderer = new THREE.WebGLRenderer({ canvas, antialias: false, powerPreference: 'high-performance' });
   renderer.outputColorSpace = THREE.SRGBColorSpace;
   renderer.toneMapping = THREE.ACESFilmicToneMapping;
   renderer.toneMappingExposure = 1.08;
-  renderer.shadowMap.enabled = true;
+  renderer.shadowMap.enabled = quality !== 'performance';
   renderer.shadowMap.type = THREE.PCFSoftShadowMap;
-  renderer.setPixelRatio(Math.min(devicePixelRatio, 1.75));
+  renderer.setPixelRatio(Math.min(devicePixelRatio, quality === 'high' ? 2 : quality === 'balanced' ? 1.5 : 1));
 
   const camera = new THREE.PerspectiveCamera(62, 1, 0.08, 450);
   // Dummy OrbitControls kept disabled during FPS roaming, handed only to the 3D PDF reader snapshot contract.
@@ -45,16 +59,20 @@ function start() {
   readerControls.enabled = false;
 
   const world = createSanctuaryScene({ renderer });
+  world.setShadowsEnabled(quality !== 'performance');
   const wayfinder = createWayfinder(world.scene);
   const sfx = createSpatialAudio();
   const post = createPostStack({
     renderer,
     scene: world.scene,
     camera,
-    bloom: { threshold: 1.35, strength: 0.42, radius: 0.55 },
+    multisampling: quality === 'high' ? 4 : 0,
+    bloom: { threshold: 1.35, strength: 0.42, radius: 0.55, resolutionScale: quality === 'high' ? 0.75 : 0.5 },
     vignette: 0.16,
     toneMapping: { mode: 'ACESFilmic', exposure: 1.08 },
   });
+  let lastFrameDraws = 0;
+  let lastFrameTriangles = 0;
 
   let loop: RenderLoop | null = null;
   let paused = reducedMotion.matches;
@@ -111,6 +129,7 @@ function start() {
     camera,
     canvas,
     colliderMeshes: world.colliderMeshes,
+    colliderGeometries: world.colliderGeometries,
     getElevator: world.getElevatorState,
     blocked: uiBlockingFps,
     reducedMotion,
@@ -136,7 +155,8 @@ function start() {
   });
 
   function syncPixelRatio() {
-    const ratio = epubReader?.reading3d ? Math.min(devicePixelRatio || 1, 3) : Math.min(devicePixelRatio || 1, 1.75);
+    const cap = quality === 'high' ? 2 : quality === 'balanced' ? 1.5 : 1;
+    const ratio = epubReader?.reading3d ? Math.min(devicePixelRatio || 1, 3) : Math.min(devicePixelRatio || 1, cap);
     if (renderer.getPixelRatio() !== ratio) renderer.setPixelRatio(ratio);
   }
 
@@ -320,11 +340,10 @@ function start() {
     }
   }
 
-  async function syncPersonalBooks() {
+  async function syncPersonalBooks(preloaded?: Promise<Awaited<ReturnType<LibraryClient['books']>> | null>) {
     try {
-      const { LibraryClient } = await import('./library-client');
-      const client = new LibraryClient();
-      const page = await client.books({ published: 'true', page: 1, pageSize: 500 });
+      const page = preloaded ? await preloaded : await libraryClient.books({ published: 'true', page: 1, pageSize: 720 });
+      if (!page) return;
       libraryBooksCache = page.items;
       world.populateLibraryBooks(page.items);
       invalidate();
@@ -351,10 +370,8 @@ function start() {
 
     raycaster.setFromCamera(centerNdc, camera);
     raycaster.far = 4.6;
-    const hits = raycaster.intersectObjects(world.interactableMeshes, false);
-    const hit = hits[0];
-    const data = hit?.object.userData.interactable as InteractableKind | undefined;
-    hoveredInteractable = data ?? null;
+    const data = world.pickInteractable(raycaster, camera.position);
+    hoveredInteractable = data;
     if (data) {
       reticle.dataset.active = 'true';
       promptText.textContent = data.label;
@@ -480,9 +497,11 @@ function start() {
       shelfCapacity: world.getShelfCapacity(),
       hovered: hoveredInteractable?.label ?? null,
       wayfinder: wayfinder.getTarget()?.label ?? null,
-      draws: renderer.info.render.calls,
-      triangles: renderer.info.render.triangles,
+      draws: lastFrameDraws,
+      triangles: lastFrameTriangles,
       textures: renderer.info.memory.textures,
+      geometries: renderer.info.memory.geometries,
+      quality,
     }),
     teleport: (x, y, z, yaw, pitch) => { fps.teleportTo(x, y, z, yaw, pitch); invalidate(); },
     callElevator: floor => { world.callElevator(floor); invalidate(); },
@@ -505,7 +524,18 @@ function start() {
         }
         elevatorHud.hidden = !world.getElevatorState().inside(fps.getPosition()) || uiBlockingFps();
         updateReticleRaycast(performance.now());
-        post.render(dt);
+        renderer.info.autoReset = false;
+        renderer.info.reset();
+        if (quality === 'performance') {
+          renderer.toneMapping = THREE.ACESFilmicToneMapping;
+          renderer.render(world.scene, camera);
+        } else {
+          renderer.toneMapping = THREE.NoToneMapping;
+          post.render(dt);
+        }
+        lastFrameDraws = renderer.info.render.calls;
+        lastFrameTriangles = renderer.info.render.triangles;
+        renderer.info.autoReset = true;
       } else if (readingPdf3d) {
         moving = reader!.update(dt);
         renderer.render(reader!.scene, camera);
@@ -546,7 +576,7 @@ function start() {
   updateFloorHud(0);
   resize();
   loop.setActive(!document.hidden);
-  void syncPersonalBooks();
+  void syncPersonalBooks(initialBooksPromise);
 
   const previewId = new URLSearchParams(location.search).get('book');
   if (previewId) void openLibrary(previewId);
