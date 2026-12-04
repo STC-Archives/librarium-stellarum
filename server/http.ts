@@ -1,6 +1,6 @@
 import { randomBytes, timingSafeEqual } from 'node:crypto';
 import { createReadStream } from 'node:fs';
-import { realpath, stat } from 'node:fs/promises';
+import { readFile, realpath, stat } from 'node:fs/promises';
 import {
   createServer as createNodeServer,
   type IncomingMessage,
@@ -9,10 +9,94 @@ import {
 } from 'node:http';
 import { extname, resolve, sep } from 'node:path';
 import { pipeline } from 'node:stream/promises';
+import { promisify } from 'node:util';
+import { brotliCompress, constants as zlibConstants, gzip } from 'node:zlib';
 import type { BookQuery } from '../library-contract.ts';
 import { LibraryError, LocalLibrary, MAX_UPLOAD_BYTES } from './library.ts';
 
+const brotliAsync = promisify(brotliCompress);
+const gzipAsync = promisify(gzip);
+
 const JSON_BODY_LIMIT = 64 * 1024;
+const COMPRESS_MIN_BYTES = 512;
+const STATIC_CACHE_MAX_BYTES = 32 * 1024 * 1024;
+const STATIC_CACHE_MAX_FILE_BYTES = 8 * 1024 * 1024;
+const HASHED_ASSET_RE = /^\/assets\/[^/]+-[A-Za-z0-9_-]{8}\.[a-z0-9]+$/u;
+const LONG_LIVED_STATIC_PREFIXES = ['/assets/models/', '/assets/env/', '/pdfjs/', '/vendor/', '/music/', '/books/'];
+
+type ContentEncoding = 'br' | 'gzip' | 'identity';
+type CachedBufferEntry = { body: Buffer; etag: string };
+
+const compressedStaticCache = new Map<string, CachedBufferEntry>();
+let compressedStaticCacheBytes = 0;
+
+function cachePut(key: string, entry: CachedBufferEntry): void {
+  if (entry.body.byteLength > STATIC_CACHE_MAX_FILE_BYTES) return;
+  const existing = compressedStaticCache.get(key);
+  if (existing) {
+    compressedStaticCacheBytes -= existing.body.byteLength;
+    compressedStaticCache.delete(key);
+  }
+  while (compressedStaticCacheBytes + entry.body.byteLength > STATIC_CACHE_MAX_BYTES && compressedStaticCache.size > 0) {
+    const oldestKey = compressedStaticCache.keys().next().value;
+    if (oldestKey === undefined) break;
+    const oldest = compressedStaticCache.get(oldestKey);
+    compressedStaticCache.delete(oldestKey);
+    if (oldest) compressedStaticCacheBytes -= oldest.body.byteLength;
+  }
+  compressedStaticCache.set(key, entry);
+  compressedStaticCacheBytes += entry.body.byteLength;
+}
+
+function negotiateEncoding(request: IncomingMessage): ContentEncoding {
+  const header = request.headers['accept-encoding'];
+  if (typeof header !== 'string') return 'identity';
+  const lower = header.toLowerCase();
+  if (/\bbr\b/u.test(lower)) return 'br';
+  if (/\bgzip\b/u.test(lower)) return 'gzip';
+  return 'identity';
+}
+
+function isCompressibleType(contentType: string): boolean {
+  return (
+    contentType.startsWith('text/') ||
+    contentType.startsWith('application/json') ||
+    contentType.startsWith('application/wasm') ||
+    contentType.startsWith('model/gltf') ||
+    contentType.startsWith('image/svg+xml') ||
+    contentType === 'application/octet-stream'
+  );
+}
+
+async function compressBuffer(raw: Buffer, encoding: ContentEncoding): Promise<Buffer> {
+  if (encoding === 'br') {
+    return brotliAsync(raw, {
+      params: {
+        [zlibConstants.BROTLI_PARAM_QUALITY]: 5,
+        [zlibConstants.BROTLI_PARAM_SIZE_HINT]: raw.byteLength,
+      },
+    });
+  }
+  if (encoding === 'gzip') {
+    return gzipAsync(raw, { level: 6 });
+  }
+  return raw;
+}
+
+function etagMatches(request: IncomingMessage, etag: string): boolean {
+  const header = request.headers['if-none-match'];
+  if (typeof header !== 'string' || header.trim() === '') return false;
+  if (header.trim() === '*') return true;
+  return header.split(',').some(part => part.trim() === etag);
+}
+
+function staticCacheControl(pathname: string): string {
+  if (HASHED_ASSET_RE.test(pathname)) return 'public, max-age=31536000, immutable';
+  if (LONG_LIVED_STATIC_PREFIXES.some(prefix => pathname.startsWith(prefix))) {
+    return 'public, max-age=86400, stale-while-revalidate=604800';
+  }
+  return 'no-cache';
+}
 const MIME_TYPES: Record<string, string> = {
   '.css': 'text/css; charset=utf-8',
   '.glb': 'model/gltf-binary',
@@ -38,16 +122,21 @@ const MIME_TYPES: Record<string, string> = {
 
 type ParsedRange = { start: number; end: number } | 'invalid' | undefined;
 
-function sendJson(response: ServerResponse, status: number, value: unknown): void {
+async function sendJson(request: IncomingMessage, response: ServerResponse, status: number, value: unknown): Promise<void> {
   const serialized = JSON.stringify(value);
   if (serialized === undefined) throw new Error('API response is not JSON serializable');
-  const body = Buffer.from(serialized);
-  response.writeHead(status, {
+  const raw = Buffer.from(serialized);
+  const encoding = raw.byteLength >= COMPRESS_MIN_BYTES ? negotiateEncoding(request) : 'identity';
+  const body = encoding === 'identity' ? raw : await compressBuffer(raw, encoding);
+  const headers: Record<string, string | number> = {
     'Content-Type': 'application/json; charset=utf-8',
     'Content-Length': body.byteLength,
     'Cache-Control': 'no-store',
+    'Vary': 'Accept-Encoding',
     'X-Content-Type-Options': 'nosniff',
-  });
+  };
+  if (encoding !== 'identity') headers['Content-Encoding'] = encoding;
+  response.writeHead(status, headers);
   response.end(body);
 }
 
@@ -56,7 +145,14 @@ function sendError(response: ServerResponse, status: number, message: string): v
     response.destroy();
     return;
   }
-  sendJson(response, status, { error: message });
+  const body = Buffer.from(JSON.stringify({ error: message }));
+  response.writeHead(status, {
+    'Content-Type': 'application/json; charset=utf-8',
+    'Content-Length': body.byteLength,
+    'Cache-Control': 'no-store',
+    'X-Content-Type-Options': 'nosniff',
+  });
+  response.end(body);
 }
 
 function sendMethodNotAllowed(response: ServerResponse, methods: string[]): void {
@@ -137,7 +233,7 @@ function bookQuery(url: URL): Required<BookQuery> {
     collection: (url.searchParams.get('collection') ?? '').slice(0, 200),
     published: published as Required<BookQuery>['published'],
     page: positiveInteger(url.searchParams.get('page'), 1),
-    pageSize: positiveInteger(url.searchParams.get('pageSize'), 24, 100),
+    pageSize: positiveInteger(url.searchParams.get('pageSize'), 24, 720),
   };
 }
 
@@ -209,6 +305,7 @@ async function serveFile(
   path: string,
   contentType: string,
   cacheControl: string,
+  useCompressionCache = false,
 ): Promise<void> {
   let file;
   try {
@@ -220,10 +317,54 @@ async function serveFile(
     throw error;
   }
   if (!file.isFile()) throw new LibraryError(404, 'Resource not found');
+
+  const compressible = file.size >= COMPRESS_MIN_BYTES && file.size <= STATIC_CACHE_MAX_FILE_BYTES && isCompressibleType(contentType);
+  const encoding: ContentEncoding = compressible ? negotiateEncoding(request) : 'identity';
+  const etag = `W/"${file.size.toString(16)}-${Math.trunc(file.mtimeMs).toString(16)}-${encoding}"`;
+
+  if (etagMatches(request, etag)) {
+    response.writeHead(304, {
+      'ETag': etag,
+      'Cache-Control': cacheControl,
+      'Vary': 'Accept-Encoding',
+      'X-Content-Type-Options': 'nosniff',
+    });
+    response.end();
+    return;
+  }
+
+  if (encoding !== 'identity') {
+    const cacheKey = `${path}:${file.size}:${Math.trunc(file.mtimeMs)}:${encoding}`;
+    let cached = useCompressionCache ? compressedStaticCache.get(cacheKey) : undefined;
+    if (!cached) {
+      const raw = await readFile(path);
+      const body = await compressBuffer(raw, encoding);
+      cached = { body, etag };
+      if (useCompressionCache) cachePut(cacheKey, cached);
+    }
+    response.writeHead(200, {
+      'Content-Type': contentType,
+      'Content-Encoding': encoding,
+      'Content-Length': cached.body.byteLength,
+      'Cache-Control': cacheControl,
+      'ETag': etag,
+      'Vary': 'Accept-Encoding',
+      'X-Content-Type-Options': 'nosniff',
+    });
+    if (request.method === 'HEAD') {
+      response.end();
+      return;
+    }
+    response.end(cached.body);
+    return;
+  }
+
   response.writeHead(200, {
     'Content-Type': contentType,
     'Content-Length': file.size,
     'Cache-Control': cacheControl,
+    'ETag': etag,
+    'Vary': 'Accept-Encoding',
     'X-Content-Type-Options': 'nosniff',
   });
   if (request.method === 'HEAD') {
@@ -271,7 +412,7 @@ async function serveStatic(
     throw new LibraryError(403, 'Static path is outside the application directory');
   }
   const contentType = MIME_TYPES[extname(realCandidate).toLowerCase()] ?? 'application/octet-stream';
-  await serveFile(request, response, realCandidate, contentType, 'no-cache');
+  await serveFile(request, response, realCandidate, contentType, staticCacheControl(pathname), true);
 }
 
 export async function createLibraryServer(options: {
@@ -299,7 +440,7 @@ export async function createLibraryServer(options: {
 
     if (url.pathname === '/api/library') {
       if (method !== 'GET') return sendMethodNotAllowed(response, ['GET']);
-      sendJson(response, 200, {
+      await sendJson(request, response, 200, {
         mode: 'local',
         dataDirectory: library.dataDirectory,
         maxUploadBytes: MAX_UPLOAD_BYTES,
@@ -309,36 +450,41 @@ export async function createLibraryServer(options: {
     }
     if (url.pathname === '/api/storage') {
       if (method !== 'GET') return sendMethodNotAllowed(response, ['GET']);
-      sendJson(response, 200, await library.storageSummary());
+      await sendJson(request, response, 200, await library.storageSummary());
       return;
     }
     if (url.pathname === '/api/storage/cleanup') {
       if (method !== 'POST') return sendMethodNotAllowed(response, ['POST']);
-      sendJson(response, 200, await library.cleanupStorage());
+      await sendJson(request, response, 200, await library.cleanupStorage());
       return;
     }
     if (url.pathname === '/api/notes/export') {
       if (method !== 'GET') return sendMethodNotAllowed(response, ['GET']);
       const bookId = url.searchParams.get('bookId');
       const md = library.exportNotesMarkdown(bookId && bookId.trim() !== '' ? bookId.trim() : undefined);
-      const body = Buffer.from(md, 'utf8');
-      response.writeHead(200, {
+      const raw = Buffer.from(md, 'utf8');
+      const encoding = raw.byteLength >= COMPRESS_MIN_BYTES ? negotiateEncoding(request) : 'identity';
+      const body = encoding === 'identity' ? raw : await compressBuffer(raw, encoding);
+      const headers: Record<string, string | number> = {
         'Content-Type': 'text/markdown; charset=utf-8',
         'Content-Length': body.byteLength,
         'Cache-Control': 'no-store',
+        'Vary': 'Accept-Encoding',
         'X-Content-Type-Options': 'nosniff',
-      });
+      };
+      if (encoding !== 'identity') headers['Content-Encoding'] = encoding;
+      response.writeHead(200, headers);
       response.end(body);
       return;
     }
     if (url.pathname === '/api/books') {
       if (method !== 'GET') return sendMethodNotAllowed(response, ['GET']);
-      sendJson(response, 200, library.listBooks(bookQuery(url)));
+      await sendJson(request, response, 200, library.listBooks(bookQuery(url)));
       return;
     }
     if (url.pathname === '/api/books/batch') {
       if (method !== 'POST') return sendMethodNotAllowed(response, ['POST']);
-      sendJson(response, 200, library.batchUpdateBooks(await readJson(request)));
+      await sendJson(request, response, 200, library.batchUpdateBooks(await readJson(request)));
       return;
     }
     if (url.pathname === '/api/search') {
@@ -347,7 +493,7 @@ export async function createLibraryServer(options: {
       const collection = url.searchParams.get('collection') ?? '';
       const published = url.searchParams.get('published') === 'all' ? 'all' : 'true';
       const limit = positiveInteger(url.searchParams.get('limit'), 40, 80);
-      sendJson(response, 200, library.searchFullText(q, { published, collection, limit }));
+      await sendJson(request, response, 200, library.searchFullText(q, { published, collection, limit }));
       return;
     }
     if (url.pathname === '/api/annotations') {
@@ -357,18 +503,18 @@ export async function createLibraryServer(options: {
       const collection = url.searchParams.get('collection') ?? '';
       const published = url.searchParams.get('published') === 'all' ? 'all' : 'true';
       const limit = positiveInteger(url.searchParams.get('limit'), 60, 120);
-      sendJson(response, 200, library.searchAnnotations({ q, color, collection, published, limit }));
+      await sendJson(request, response, 200, library.searchAnnotations({ q, color, collection, published, limit }));
       return;
     }
     if (url.pathname === '/api/imports') {
       if (method === 'GET') {
         const page = positiveInteger(url.searchParams.get('page'), 1);
         const pageSize = positiveInteger(url.searchParams.get('pageSize'), 50, 100);
-        sendJson(response, 200, library.listImports(page, pageSize));
+        await sendJson(request, response, 200, library.listImports(page, pageSize));
         return;
       }
       if (method === 'POST') {
-        sendJson(response, 201, library.createImport(await readJson(request)));
+        await sendJson(request, response, 201, library.createImport(await readJson(request)));
         return;
       }
       return sendMethodNotAllowed(response, ['GET', 'POST']);
@@ -376,8 +522,8 @@ export async function createLibraryServer(options: {
 
     const bookMatch = /^\/api\/books\/([^/]+)$/u.exec(url.pathname);
     if (bookMatch !== null) {
-      if (method === 'GET') sendJson(response, 200, library.getBook(bookMatch[1]));
-      else if (method === 'PATCH') sendJson(response, 200, library.updateBook(bookMatch[1], await readJson(request)));
+      if (method === 'GET') await sendJson(request, response, 200, library.getBook(bookMatch[1]));
+      else if (method === 'PATCH') await sendJson(request, response, 200, library.updateBook(bookMatch[1], await readJson(request)));
       else if (method === 'DELETE') {
         await library.deleteBook(bookMatch[1]);
         response.writeHead(204, { 'Cache-Control': 'no-store' });
@@ -390,8 +536,9 @@ export async function createLibraryServer(options: {
       if (method !== 'GET' && method !== 'HEAD') return sendMethodNotAllowed(response, ['GET', 'HEAD']);
       const version = url.searchParams.get('version');
       const resource = library.fileResource(fileMatch[1], version === null ? undefined : version);
+      const cacheControl = version ? 'private, max-age=31536000, immutable' : 'private, no-cache';
       if (resource.version.format === 'epub') {
-        await serveFile(request, response, resource.path, 'application/epub+zip', 'private, no-cache');
+        await serveFile(request, response, resource.path, 'application/epub+zip', cacheControl);
       } else {
         await servePdf(request, response, resource.path, resource.bytes);
       }
@@ -406,7 +553,8 @@ export async function createLibraryServer(options: {
         response,
         library.epubContentResource(epubMatch[1], version === null ? undefined : version),
         'application/json; charset=utf-8',
-        'private, no-cache',
+        version ? 'private, max-age=31536000, immutable' : 'private, no-cache',
+        Boolean(version),
       );
       return;
     }
@@ -420,7 +568,7 @@ export async function createLibraryServer(options: {
         version === null ? undefined : version,
       );
       const contentType = MIME_TYPES[extname(mediaPath).toLowerCase()] ?? 'application/octet-stream';
-      await serveFile(request, response, mediaPath, contentType, 'private, max-age=86400');
+      await serveFile(request, response, mediaPath, contentType, version ? 'private, max-age=31536000, immutable' : 'private, max-age=86400');
       return;
     }
     const coverMatch = /^\/api\/books\/([^/]+)\/cover$/u.exec(url.pathname);
@@ -432,7 +580,7 @@ export async function createLibraryServer(options: {
         response,
         library.coverResource(coverMatch[1], version === null ? undefined : version),
         'image/webp',
-        'private, no-cache',
+        version ? 'private, max-age=31536000, immutable' : 'private, no-cache',
       );
       return;
     }
@@ -451,15 +599,15 @@ export async function createLibraryServer(options: {
     }
     const readingMatch = /^\/api\/books\/([^/]+)\/reading$/u.exec(url.pathname);
     if (readingMatch !== null) {
-      if (method === 'GET') sendJson(response, 200, library.getReadingState(readingMatch[1]));
-      else if (method === 'PUT') sendJson(response, 200, library.saveReadingState(readingMatch[1], await readJson(request)));
+      if (method === 'GET') await sendJson(request, response, 200, library.getReadingState(readingMatch[1]));
+      else if (method === 'PUT') await sendJson(request, response, 200, library.saveReadingState(readingMatch[1], await readJson(request)));
       else sendMethodNotAllowed(response, ['GET', 'PUT']);
       return;
     }
     const bookmarksMatch = /^\/api\/books\/([^/]+)\/bookmarks$/u.exec(url.pathname);
     if (bookmarksMatch !== null) {
-      if (method === 'GET') sendJson(response, 200, library.listBookmarks(bookmarksMatch[1]));
-      else if (method === 'POST') sendJson(response, 201, library.createBookmark(bookmarksMatch[1], await readJson(request)));
+      if (method === 'GET') await sendJson(request, response, 200, library.listBookmarks(bookmarksMatch[1]));
+      else if (method === 'POST') await sendJson(request, response, 201, library.createBookmark(bookmarksMatch[1], await readJson(request)));
       else sendMethodNotAllowed(response, ['GET', 'POST']);
       return;
     }
@@ -474,14 +622,14 @@ export async function createLibraryServer(options: {
     }
     const annotationsMatch = /^\/api\/books\/([^/]+)\/annotations$/u.exec(url.pathname);
     if (annotationsMatch !== null) {
-      if (method === 'GET') sendJson(response, 200, library.listAnnotations(annotationsMatch[1]));
-      else if (method === 'POST') sendJson(response, 201, library.createAnnotation(annotationsMatch[1], await readJson(request)));
+      if (method === 'GET') await sendJson(request, response, 200, library.listAnnotations(annotationsMatch[1]));
+      else if (method === 'POST') await sendJson(request, response, 201, library.createAnnotation(annotationsMatch[1], await readJson(request)));
       else sendMethodNotAllowed(response, ['GET', 'POST']);
       return;
     }
     const annotationItemMatch = /^\/api\/books\/([^/]+)\/annotations\/([^/]+)$/u.exec(url.pathname);
     if (annotationItemMatch !== null) {
-      if (method === 'PATCH') sendJson(response, 200, library.updateAnnotation(annotationItemMatch[1], annotationItemMatch[2], await readJson(request)));
+      if (method === 'PATCH') await sendJson(request, response, 200, library.updateAnnotation(annotationItemMatch[1], annotationItemMatch[2], await readJson(request)));
       else if (method === 'DELETE') {
         library.deleteAnnotation(annotationItemMatch[1], annotationItemMatch[2]);
         response.writeHead(204, { 'Cache-Control': 'no-store' });
@@ -493,26 +641,26 @@ export async function createLibraryServer(options: {
     if (searchMatch !== null) {
       if (method !== 'GET') return sendMethodNotAllowed(response, ['GET']);
       const q = url.searchParams.get('q') ?? '';
-      sendJson(response, 200, await library.searchBookText(searchMatch[1], q));
+      await sendJson(request, response, 200, await library.searchBookText(searchMatch[1], q));
       return;
     }
 
     const importMatch = /^\/api\/imports\/([^/]+)$/u.exec(url.pathname);
     if (importMatch !== null) {
       if (method !== 'GET') return sendMethodNotAllowed(response, ['GET']);
-      sendJson(response, 200, library.getImport(importMatch[1]));
+      await sendJson(request, response, 200, library.getImport(importMatch[1]));
       return;
     }
     const uploadMatch = /^\/api\/imports\/([^/]+)\/file$/u.exec(url.pathname);
     if (uploadMatch !== null) {
       if (method !== 'PUT') return sendMethodNotAllowed(response, ['PUT']);
-      sendJson(response, 200, await library.upload(uploadMatch[1], request));
+      await sendJson(request, response, 200, await library.upload(uploadMatch[1], request));
       return;
     }
     const retryMatch = /^\/api\/imports\/([^/]+)\/retry$/u.exec(url.pathname);
     if (retryMatch !== null) {
       if (method !== 'POST') return sendMethodNotAllowed(response, ['POST']);
-      sendJson(response, 200, await library.retry(retryMatch[1]));
+      await sendJson(request, response, 200, await library.retry(retryMatch[1]));
       return;
     }
     sendError(response, 404, 'API route not found');

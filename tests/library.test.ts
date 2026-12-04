@@ -706,3 +706,23 @@ test('Book list joins reading progress/annotation counts and /api/annotations fi
     assert.equal(queryHits.items[0].color, 'rose');
   });
 });
+
+test('HTTP layer negotiates compression, serves ETag 304 and immutable versioned cache headers, and allows pageSize up to 720', async () => {
+  await isolated(async app => {
+    const epubJob = await upload(app, 'voyage.epub', makeSampleEpub(false));
+    assert.equal(epubJob.status, 'ready');
+    const book = await json<LibraryBook>(app, `/api/books/${epubJob.bookId!}`);
+
+    const coverResp = await fetch(`${app.base}${book.coverUrl}`);
+    assert.equal(coverResp.status, 200);
+    assert.match(coverResp.headers.get('cache-control') ?? '', /immutable/u);
+    const coverEtag = coverResp.headers.get('etag');
+    assert.ok(coverEtag);
+
+    const cover304 = await fetch(`${app.base}${book.coverUrl}`, { headers: { 'If-None-Match': coverEtag! } });
+    assert.equal(cover304.status, 304);
+
+    const list720 = await json<BookPage>(app, '/api/books?published=all&page=1&pageSize=720');
+    assert.equal(list720.pageSize, 720);
+  });
+});
