@@ -96,7 +96,7 @@ def build_sci_fi_bookshelf(col, mats, origin=(0, 0, 0), include_books=True):
     for i in range(-5, 6):
         if i == 0:
             continue
-        add(_make_box(f"Shelf_BackSlat_{i}", (0.032, H - 0.44, 0.02), (i * 0.21, H / 2 - 0.04, -D / 2 + 0.055), mats["ceramic"], col, bevel=0.004))
+        add(_make_box(f"Shelf_BackSlat_{i}", (0.032, H - 0.44, 0.02), (i * 0.21, H / 2 - 0.04, -D / 2 + 0.055), mats["wood"], col, bevel=0.004))
 
     # Overhead sleek canopy + floating holographic category projection sign
     add(_make_box("Shelf_Crown", (W + 0.04, 0.18, D + 0.04), (0, H - 0.09, 0.01), mats["ceramic"], col, bevel=0.020, segs=3))
@@ -113,7 +113,7 @@ def build_sci_fi_bookshelf(col, mats, origin=(0, 0, 0), include_books=True):
     anchors = []
 
     for idx, dy in enumerate(deck_ys):
-        add(_make_box(f"Shelf_Deck_{idx}", (W - 0.22, 0.038, D - 0.06), (0, dy, 0.005), mats["ceramic"], col, bevel=0.008))
+        add(_make_box(f"Shelf_Deck_{idx}", (W - 0.22, 0.038, D - 0.06), (0, dy, 0.005), mats["wood"], col, bevel=0.008))
         add(_make_box(f"Shelf_DeckLip_{idx}", (W - 0.22, 0.014, 0.014), (0, dy + 0.008, D / 2 - 0.025), mats["brass"], col, bevel=0.002))
         if idx > 0:
             add(_make_box(f"Shelf_LED_{idx}", (W - 0.30, 0.010, 0.018), (0, dy - 0.022, D / 2 - 0.08), mats["led_warm"], col, bevel=0.001))
@@ -388,15 +388,15 @@ def build_quiet_reading_pod(col, mats, origin=(0, 0, 0)):
         return obj
 
     # Acoustic floor platform
-    add(_make_cyl("Pod_Floor", 1.55, 0.08, (0, 0.04, 0), mats["ceramic"], col, verts=48, bevel=0.015))
+    add(_make_cyl("Pod_Floor", 1.55, 0.08, (0, 0.04, 0), mats["slate"], col, verts=48, bevel=0.015))
     add(_make_torus("Pod_FloorGlow", 1.52, 0.012, (0, 0.085, 0), mats["led_warm"], col, rot=(math.pi / 2, 0, 0)))
 
-    # Semi-circular privacy acoustic ribs around rear (-Z)
+    # Semi-circular privacy walnut acoustic ribs around rear (-Z)
     for i in range(-4, 5):
         ang = i * 0.24
         rx = math.sin(ang) * 1.38
         rz = -math.cos(ang) * 1.38
-        add(_make_box(f"Pod_ShellRib_{i}", (0.28, 2.05, 0.09), (rx, 1.08, rz), mats["ceramic"], col, bevel=0.018, rot=(0, -ang, 0)))
+        add(_make_box(f"Pod_ShellRib_{i}", (0.28, 2.05, 0.09), (rx, 1.08, rz), mats["wood"], col, bevel=0.018, rot=(0, -ang, 0)))
     add(_make_box("Pod_RearCoveLED", (1.6, 0.018, 0.025), (0, 2.02, -1.28), mats["led_warm"], col, bevel=0.002))
 
     # Lounge armchair facing +Z (toward dome view)

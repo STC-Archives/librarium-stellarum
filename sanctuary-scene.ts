@@ -352,8 +352,8 @@ function buildMergedGltfBatches(
 
 export function createSanctuaryScene({ renderer }: { renderer: THREE.WebGLRenderer }) {
   const scene = new THREE.Scene();
-  scene.background = new THREE.Color('#050b12');
-  scene.fog = new THREE.FogExp2('#07121c', 0.0085);
+  scene.background = new THREE.Color('#04080e');
+  scene.fog = new THREE.FogExp2('#050a10', 0.0028);
 
   const resources = new Set<{ dispose(): void }>();
   const colliderMeshes: THREE.Mesh[] = [];
@@ -419,14 +419,14 @@ export function createSanctuaryScene({ renderer }: { renderer: THREE.WebGLRender
 
   // Architectural PBR Palette (calibrated roughness/metalness + subtle micro-bump maps)
   const matConcrete = new THREE.MeshStandardMaterial({
-    color: '#c2ced8',
+    color: '#8ea0ae',
     map: maps.stoneColor,
-    roughness: 0.82,
-    metalness: 0.02,
+    roughness: 0.72,
+    metalness: 0.03,
     bumpMap: maps.stoneBump,
     bumpScale: 0.018,
     roughnessMap: maps.stoneRoughness,
-    envMapIntensity: 0.75,
+    envMapIntensity: 0.65,
   });
   const matTitanium = new THREE.MeshStandardMaterial({
     color: '#9aaab8',
@@ -570,10 +570,10 @@ export function createSanctuaryScene({ renderer }: { renderer: THREE.WebGLRender
     return mesh;
   }
 
-  // Lighting: sculpted twilight contrast (lower hemi fill so key shadows & warm atrium pools pop)
-  const hemi = new THREE.HemisphereLight('#b6d8f2', '#26303b', 1.05);
+  // Lighting: crisp high-clarity architectural lighting (tight physical decay, zero indoor floodlight haze)
+  const hemi = new THREE.HemisphereLight('#a8d0ee', '#182028', 0.58);
   scene.add(hemi);
-  const keyLight = new THREE.DirectionalLight('#eef5fc', 3.65);
+  const keyLight = new THREE.DirectionalLight('#f4f7fc', 3.25);
   keyLight.position.set(16, 36, 14);
   keyLight.castShadow = true;
   keyLight.shadow.mapSize.set(2048, 2048);
@@ -587,12 +587,12 @@ export function createSanctuaryScene({ renderer }: { renderer: THREE.WebGLRender
   keyLight.shadow.normalBias = 0.02;
   scene.add(keyLight);
 
-  const warmAtriumLight = new THREE.PointLight('#ffd096', 240, 62, 1.4);
-  warmAtriumLight.position.set(0, 5.2, 5.5);
+  const warmAtriumLight = new THREE.PointLight('#ffd294', 75, 34, 2.0);
+  warmAtriumLight.position.set(0, 4.4, 3.8);
   scene.add(warmAtriumLight);
 
-  const coreGlowLight = new THREE.PointLight('#5edcd8', 115, 48, 1.5);
-  coreGlowLight.position.set(0, 11.4, 0);
+  const coreGlowLight = new THREE.PointLight('#5ce0dc', 58, 30, 2.0);
+  coreGlowLight.position.set(0, 10.6, 0);
   scene.add(coreGlowLight);
   // =========================================================================
   // 1. ARCHITECTURAL SHELL: 3 CONNECTED FLOORS + LOW-CEILING ENTRY VESTIBULE
@@ -1254,12 +1254,7 @@ export function createSanctuaryScene({ renderer }: { renderer: THREE.WebGLRender
     if (!gltf) return;
     const batches = buildMergedGltfBatches(gltf.scene, maps, (mat, meshName) => {
       if (mat.emissiveIntensity > 1.0 || meshName.includes('Led') || meshName.includes('Strip')) {
-        mat.emissiveIntensity = Math.min(mat.emissiveIntensity, 0.72);
-      } else if (mat.color.r > 0.52 && mat.color.g > 0.52 && mat.color.b > 0.52 && mat.metalness < 0.55) {
-        // Re-tone bright white/grey bookshelf frames into dark anodized observatory bronze-slate
-        mat.color.set('#2d3945');
-        mat.roughness = 0.48;
-        mat.metalness = 0.36;
+        mat.emissiveIntensity = Math.min(mat.emissiveIntensity, 0.85);
       }
     });
     if (batches.length === 0) return;
@@ -1305,7 +1300,64 @@ export function createSanctuaryScene({ renderer }: { renderer: THREE.WebGLRender
     addDynamicBox(fb, matCharcoal, 0.56, 0.82, 0.56, 0.06, 0.42, 0.88);
     group.add(fb);
     addContactAo(2.6, 1.9, spec.x, spec.y, spec.z, spec.rotationY);
+    // Add woven sanctuary area rug beneath each 1F reading desk cluster
+    if (spec.floor === 0) {
+      const rugMat = new THREE.MeshStandardMaterial({
+        color: '#1b2836',
+        roughness: 0.92,
+        metalness: 0.02,
+        bumpMap: maps.clothBump,
+        bumpScale: 0.018,
+      });
+      resources.add(rugMat);
+      const rug = new THREE.Mesh(new THREE.BoxGeometry(3.4, 0.012, 2.8), rugMat);
+      rug.position.set(spec.x, 0.006, spec.z);
+      rug.rotation.y = spec.rotationY;
+      rug.receiveShadow = true;
+      scene.add(rug);
+      const rugBorder = new THREE.Mesh(new THREE.BoxGeometry(3.46, 0.008, 2.86), matBrass);
+      rugBorder.position.set(spec.x, 0.004, spec.z);
+      rugBorder.rotation.y = spec.rotationY;
+      rugBorder.receiveShadow = true;
+      scene.add(rugBorder);
+    }
     deskAnchors.push({ group, spec, fallback: fb });
+  }
+
+  // 1F Human-scale reading lounge benches & standing brass floor lamps on the 4 diagonal axes
+  const matWalnut = new THREE.MeshStandardMaterial({ color: '#4d2e1b', roughness: 0.46, metalness: 0.04, bumpMap: maps.brushedMetalBump, bumpScale: 0.008 });
+  const matLeather = new THREE.MeshStandardMaterial({ color: '#6b3822', roughness: 0.64, metalness: 0.02, bumpMap: maps.clothBump, bumpScale: 0.016 });
+  resources.add(matWalnut);
+  resources.add(matLeather);
+  for (const deg of [45, 135, 225, 315]) {
+    const a = (deg * Math.PI) / 180;
+    const bx = Math.sin(a) * 9.8;
+    const bz = -Math.cos(a) * 9.8;
+    const rotY = -a;
+    const benchGroup = new THREE.Group();
+    benchGroup.position.set(bx, 0, bz);
+    benchGroup.rotation.y = rotY;
+    scene.add(benchGroup);
+    addDynamicBox(benchGroup, matWalnut, 1.85, 0.08, 0.62, 0, 0.36, 0, { shadow: true, receive: true });
+    addDynamicBox(benchGroup, matLeather, 1.72, 0.09, 0.54, 0, 0.44, 0, { shadow: true, receive: true });
+    addDynamicBox(benchGroup, matCharcoal, 0.08, 0.34, 0.52, -0.78, 0.17, 0, { shadow: true });
+    addDynamicBox(benchGroup, matCharcoal, 0.08, 0.34, 0.52, 0.78, 0.17, 0, { shadow: true });
+    // Standing brass torchiere floor lamp beside each bench
+    const lampX = 1.28;
+    const lampBase = new THREE.Mesh(new THREE.CylinderGeometry(0.18, 0.22, 0.04, 24), matBrass);
+    lampBase.position.set(lampX, 0.02, 0);
+    lampBase.receiveShadow = true;
+    benchGroup.add(lampBase);
+    const lampPole = new THREE.Mesh(new THREE.CylinderGeometry(0.018, 0.024, 1.78, 12), matBrass);
+    lampPole.position.set(lampX, 0.91, 0);
+    lampPole.castShadow = true;
+    benchGroup.add(lampPole);
+    const lampShade = new THREE.Mesh(new THREE.CylinderGeometry(0.16, 0.24, 0.26, 24), matWarmLed);
+    lampShade.position.set(lampX, 1.86, 0);
+    benchGroup.add(lampShade);
+    addContactAo(2.6, 1.1, bx, 0, bz, rotY);
+    benchGroup.updateMatrixWorld(true);
+    pushColliderBox(1.9, 0.55, 0.68, new THREE.Matrix4().multiplyMatrices(benchGroup.matrixWorld, new THREE.Matrix4().makeTranslation(0, 0.28, 0)));
   }
 
   void Promise.all([
@@ -1314,14 +1366,9 @@ export function createSanctuaryScene({ renderer }: { renderer: THREE.WebGLRender
   ]).then(([deskGltf, podGltf]) => {
     const adjustDeskMat = (mat: THREE.MeshStandardMaterial, meshName: string) => {
       if (mat.emissiveIntensity > 1.2 && meshName.includes('Holo')) {
-        mat.emissiveIntensity = 0.58;
-      } else if (mat.emissiveIntensity > 0.8) {
-        mat.emissiveIntensity = 0.7;
-      } else if (mat.color.r > 0.52 && mat.color.g > 0.52 && mat.color.b > 0.52 && mat.metalness < 0.55) {
-        // Re-tone bright white desk & quiet pod shells into rich dark observatory slate-bronze
-        mat.color.set('#333f4c');
-        mat.roughness = 0.45;
-        mat.metalness = 0.28;
+        mat.emissiveIntensity = 0.65;
+      } else if (mat.emissiveIntensity > 1.0) {
+        mat.emissiveIntensity = 0.92;
       }
     };
     const floor1Desks = deskAnchors.filter(d => d.spec.floor !== 2);
@@ -1868,13 +1915,13 @@ export function createSanctuaryScene({ renderer }: { renderer: THREE.WebGLRender
     }
     const preferred = warm ? warmEnv : nightEnv;
     scene.environment = preferred ?? (fallbackEnv ? fallbackEnv.texture : null);
-    scene.environmentIntensity = preferred ? (warm ? 0.92 : 0.85) : 0.65;
-    hemi.color.set(warm ? '#ffe6c8' : '#c4dff4');
-    hemi.groundColor.set(warm ? '#4a3d33' : '#3f4c5a');
-    keyLight.color.set(warm ? '#ffe1b5' : '#eef5fc');
-    keyLight.intensity = warm ? 3.2 : 3.4;
-    warmAtriumLight.intensity = warm ? 245 : 220;
-    coreGlowLight.color.set(warm ? '#f0be7a' : '#6ce4e0');
+    scene.environmentIntensity = preferred ? (warm ? 0.88 : 0.80) : 0.60;
+    hemi.color.set(warm ? '#f4cfa8' : '#a8d0ee');
+    hemi.groundColor.set(warm ? '#2c221b' : '#182028');
+    keyLight.color.set(warm ? '#ffdfb0' : '#f4f7fc');
+    keyLight.intensity = warm ? 3.1 : 3.25;
+    warmAtriumLight.intensity = warm ? 95 : 75;
+    coreGlowLight.color.set(warm ? '#f0be7a' : '#5ce0dc');
     matCyanLed.emissive.set(warm ? '#eab974' : '#4dd4ce');
   }
 
