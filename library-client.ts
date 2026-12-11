@@ -1,6 +1,12 @@
-import type { Annotation, AnnotationCreate, AnnotationSearchResult, AnnotationUpdate, BatchBookResult, BatchBookUpdate, Bookmark, BookPage, BookQuery, BookSearchResult, BookUpdate, EpubBookContent, FullTextSearchResult, ImportJob, ImportPage, ImportRequest, LibraryBook, LibraryInfo, ReadingState, ReadingStateUpdate, StorageCleanupResult, StorageSummary } from './library-contract';
+import type { Annotation, AnnotationCreate, AnnotationReviewResult, AnnotationSearchResult, AnnotationUpdate, BatchBookResult, BatchBookUpdate, Bookmark, BookPage, BookQuery, BookSearchResult, BookUpdate, EpubBookContent, FullTextSearchResult, ImportJob, ImportPage, ImportRequest, LibraryBook, LibraryInfo, ReadingState, ReadingStateUpdate, ReadingStatsSummary, ReadingTimeAck, ReadingTimeReport, StorageCleanupResult, StorageSummary } from './library-contract';
 
 const SERVICE_HINT = '本地书库服务未连接。请运行 npm run dev，或 npm run build 后运行 npm start。';
+export function localDateString(date = new Date()): string {
+  const y = date.getFullYear();
+  const m = String(date.getMonth() + 1).padStart(2, '0');
+  const d = String(date.getDate()).padStart(2, '0');
+  return `${y}-${m}-${d}`;
+}
 
 async function decode<T>(response: Response): Promise<T> {
   if (!(response.headers.get('content-type') ?? '').includes('application/json')) throw new Error(SERVICE_HINT);
@@ -26,7 +32,7 @@ export class LibraryClient {
     }
   }
 
-  private async request<T>(path: string, method = 'GET', body?: unknown, cache: RequestCache = 'no-store'): Promise<T> {
+  private async request<T>(path: string, method = 'GET', body?: unknown, cache: RequestCache = 'no-store', keepalive = false): Promise<T> {
     const headers: Record<string, string> = {};
     if (method !== 'GET') {
       this.session ??= await this.info();
@@ -34,7 +40,7 @@ export class LibraryClient {
       headers['Content-Type'] = 'application/json';
     }
     try {
-      return await decode<T>(await fetch(`/api/${path}`, { method, headers, body: body === undefined ? undefined : JSON.stringify(body), cache }));
+      return await decode<T>(await fetch(`/api/${path}`, { method, headers, body: body === undefined ? undefined : JSON.stringify(body), cache, keepalive }));
     } catch (error) {
       if (error instanceof TypeError) throw new Error(SERVICE_HINT);
       throw error;
@@ -101,12 +107,32 @@ export class LibraryClient {
     if (collection) search.set('collection', collection);
     return this.request<FullTextSearchResult>(`search?${search}`);
   }
-  allAnnotations(options: { q?: string; color?: string; collection?: string } = {}) {
+  allAnnotations(options: { q?: string; color?: string; collection?: string; tag?: string; limit?: number } = {}) {
     const search = new URLSearchParams();
     if (options.q) search.set('q', options.q);
     if (options.color) search.set('color', options.color);
     if (options.collection) search.set('collection', options.collection);
+    if (options.tag) search.set('tag', options.tag);
+    if (options.limit) search.set('limit', String(options.limit));
     return this.request<AnnotationSearchResult>(`annotations?${search}`);
+  }
+  reviewAnnotations(options: { limit?: number; tag?: string; exclude?: string[] } = {}) {
+    const search = new URLSearchParams();
+    if (options.limit) search.set('limit', String(options.limit));
+    if (options.tag) search.set('tag', options.tag);
+    if (options.exclude?.length) search.set('exclude', options.exclude.join(','));
+    search.set('today', localDateString());
+    return this.request<AnnotationReviewResult>(`annotations/review?${search}`);
+  }
+  markAnnotationReviewed(bookId: string, annotationId: string) {
+    return this.request<Annotation>(`books/${encodeURIComponent(bookId)}/annotations/${encodeURIComponent(annotationId)}/review`, 'POST', {});
+  }
+  recordReadingTime(bookId: string, report: ReadingTimeReport, keepalive = false) {
+    return this.request<ReadingTimeAck>(`books/${encodeURIComponent(bookId)}/reading-time`, 'POST', report, 'no-store', keepalive);
+  }
+  readingStats(days = 84) {
+    const search = new URLSearchParams({ days: String(days), today: localDateString() });
+    return this.request<ReadingStatsSummary>(`reading/stats?${search}`);
   }
   storageSummary() {
     return this.request<StorageSummary>('storage');
@@ -114,9 +140,12 @@ export class LibraryClient {
   cleanupStorage() {
     return this.request<StorageCleanupResult>('storage/cleanup', 'POST');
   }
-  async exportNotesMarkdown(bookId?: string): Promise<string> {
-    const query = bookId ? `?bookId=${encodeURIComponent(bookId)}` : '';
-    const response = await fetch(`/api/notes/export${query}`, { cache: 'no-store' });
+  async exportNotesMarkdown(bookId?: string, tag?: string): Promise<string> {
+    const search = new URLSearchParams();
+    if (bookId) search.set('bookId', bookId);
+    if (tag) search.set('tag', tag);
+    const qs = search.toString();
+    const response = await fetch(`/api/notes/export${qs ? `?${qs}` : ''}`, { cache: 'no-store' });
     if (!response.ok) {
       let detail = `导出书摘失败（${response.status}）。`;
       try {

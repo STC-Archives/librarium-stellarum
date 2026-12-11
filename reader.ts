@@ -6,6 +6,7 @@ import type { Annotation, AnnotationColor, Bookmark, ReadingLayout } from './lib
 import { create3DTextOverlay, createCleanPdfView, type ProjectedPageRect, type SelectionDraft } from './reader-text-layer';
 import { PdfiumTextEngine } from './pdfium-text-engine';
 import { openNoteDialog } from './note-dialog';
+import { createReadingTracker } from './reading-tracker';
 
 export type ReadingDocument = {
   bookId?: string;
@@ -54,6 +55,8 @@ export function createReader({ renderer, camera, controls, invalidate, onClose }
   const searchStatus = element('reader-search-status');
   const searchInput = element<HTMLInputElement>('reader-search-input');
   const libraryClient = new LibraryClient();
+  const readingTracker = createReadingTracker(libraryClient);
+  let firstOpenPageCommitted = false;
   let bookmarks: Bookmark[] = [];
   let annotations: Annotation[] = [];
   let outlineItems: OutlineEntry[] = [];
@@ -64,7 +67,15 @@ export function createReader({ renderer, camera, controls, invalidate, onClose }
   let pdfiumReady = false;
   let searchGeneration = 0;
 
-  async function handleCreateAnnotation(draft: SelectionDraft, color: AnnotationColor, note: string) {
+  function collectSuggestedTags(): string[] {
+    const seen = new Set<string>();
+    for (const ann of annotations) {
+      for (const tag of ann.tags ?? []) seen.add(tag);
+    }
+    return [...seen];
+  }
+
+  async function handleCreateAnnotation(draft: SelectionDraft, color: AnnotationColor, note: string, tags: string[] = []) {
     if (!active || !source) return;
     if (source.bookId) {
       try {
@@ -74,6 +85,7 @@ export function createReader({ renderer, camera, controls, invalidate, onClose }
           quote: draft.quote,
           note,
           color,
+          tags,
         });
         annotations = [...annotations, created].sort((a, b) => a.page - b.page);
         renderAnnotations();
@@ -92,6 +104,7 @@ export function createReader({ renderer, camera, controls, invalidate, onClose }
       quote: draft.quote,
       note,
       color,
+      tags,
       createdAt: now,
       updatedAt: now,
     };
@@ -105,11 +118,13 @@ export function createReader({ renderer, camera, controls, invalidate, onClose }
     onCreateAnnotation: handleCreateAnnotation,
     onUpdateAnnotation: updateAnnotationNote,
     onDeleteAnnotation: removeAnnotation,
+    getSuggestedTags: collectSuggestedTags,
   });
   const overlay3dView = create3DTextOverlay(overlay3dStage, {
     onCreateAnnotation: handleCreateAnnotation,
     onUpdateAnnotation: updateAnnotationNote,
     onDeleteAnnotation: removeAnnotation,
+    getSuggestedTags: collectSuggestedTags,
     getPdfium: () => (pdfiumReady ? pdfiumEngine : null),
     onForwardPointerDown: event => pointerDown(event),
     onScannedPage: pageNumber => {
@@ -288,6 +303,16 @@ export function createReader({ renderer, camera, controls, invalidate, onClose }
         noteP.textContent = item.note;
         card.append(noteP);
       }
+      if (item.tags?.length) {
+        const tagRow = document.createElement('div');
+        tagRow.className = 'reader-note-tags';
+        for (const tag of item.tags) {
+          const span = document.createElement('span');
+          span.textContent = `#${tag}`;
+          tagRow.append(span);
+        }
+        card.append(tagRow);
+      }
       const actions = document.createElement('div');
       actions.className = 'reader-note-actions';
       const jump = document.createElement('button');
@@ -301,10 +326,12 @@ export function createReader({ renderer, camera, controls, invalidate, onClose }
           quote: item.quote,
           note: item.note ?? '',
           color: item.color,
+          tags: item.tags ?? [],
+          suggestedTags: collectSuggestedTags(),
           allowColorChange: false,
           allowDelete: true,
         }).then(res => {
-          if (res?.action === 'save') void updateAnnotationNote(item.id, res.note);
+          if (res?.action === 'save') void updateAnnotationNote(item.id, res.note, res.tags);
           else if (res?.action === 'delete') void removeAnnotation(item.id);
         });
       });
@@ -318,11 +345,14 @@ export function createReader({ renderer, camera, controls, invalidate, onClose }
     notesContainer.append(list);
   }
 
-  async function updateAnnotationNote(id: string, note: string) {
+  async function updateAnnotationNote(id: string, note: string, tags?: string[]) {
     if (!source) return;
     if (source.bookId) {
       try {
-        const updated = await libraryClient.updateAnnotation(source.bookId, id, { note });
+        const updated = await libraryClient.updateAnnotation(source.bookId, id, {
+          note,
+          ...(tags !== undefined ? { tags } : {}),
+        });
         annotations = annotations.map(item => (item.id === id ? updated : item));
         renderAnnotations();
         status.textContent = '已更新批注笔记。';
@@ -332,7 +362,7 @@ export function createReader({ renderer, camera, controls, invalidate, onClose }
       return;
     }
     const now = new Date().toISOString();
-    annotations = annotations.map(item => (item.id === id ? { ...item, note, updatedAt: now } : item));
+    annotations = annotations.map(item => (item.id === id ? { ...item, note, ...(tags !== undefined ? { tags } : {}), updatedAt: now } : item));
     try { localStorage.setItem(storageKey('annotations'), JSON.stringify(annotations)); } catch {}
     renderAnnotations();
     status.textContent = '已更新批注笔记。';
@@ -762,6 +792,8 @@ export function createReader({ renderer, camera, controls, invalidate, onClose }
     element<HTMLInputElement>('reader-jump').removeAttribute('aria-invalid');
     updateBookmarkButton();
     schedulePersistReadingState();
+    if (firstOpenPageCommitted) readingTracker.recordPageTurn();
+    firstOpenPageCommitted = true;
     syncCleanStage();
     state('ready', viewMode === 'clean' ? '精读模式 · 可直接拖拽选中文字复制、高亮或写批注。' : readingHint());
     if (entranceWanted) {
@@ -915,6 +947,8 @@ export function createReader({ renderer, camera, controls, invalidate, onClose }
 
   function close() {
     if (!active) return;
+    readingTracker.stop();
+    firstOpenPageCommitted = false;
     clearTimeout(persistTimer);
     ++searchGeneration;
     setDrawerOpen(false);
@@ -1064,6 +1098,7 @@ export function createReader({ renderer, camera, controls, invalidate, onClose }
             renderOutline();
           }
         }).catch(() => {});
+        readingTracker.start(documentSource.bookId);
         await show(initialPage);
       } catch (error) {
         if (active && request === generation) {

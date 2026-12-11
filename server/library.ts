@@ -19,6 +19,7 @@ import { DatabaseSync } from 'node:sqlite';
 import type {
   Annotation,
   AnnotationColor,
+  AnnotationReviewResult,
   AnnotationSearchResult,
   BatchBookResult,
   BatchBookUpdate,
@@ -38,12 +39,22 @@ import type {
   ReadingLayout,
   ReadingState,
   ReadingStateUpdate,
+  ReadingStatsSummary,
+  ReadingTimeAck,
   StorageCleanupResult,
   StorageSummary,
 } from '../library-contract.ts';
 import { startPdfWorker, type PdfWorkerHandle } from './pdf-worker.ts';
 import { processEpub, type EpubMediaAsset } from './epub-worker.ts';
-import { LibraryStore, type ProcessedDocument, type StoredVersion } from './store.ts';
+import { LibraryStore, normalizeTags, type ProcessedDocument, type StoredVersion } from './store.ts';
+
+function localTodayIso(): string {
+  const now = new Date();
+  const y = now.getFullYear();
+  const m = String(now.getMonth() + 1).padStart(2, '0');
+  const d = String(now.getDate()).padStart(2, '0');
+  return `${y}-${m}-${d}`;
+}
 
 export const MAX_UPLOAD_BYTES = 250 * 1024 * 1024;
 const WORKER_TIMEOUT_MS = 2 * 60 * 1_000;
@@ -461,7 +472,8 @@ export class LocalLibrary {
     if (rawColor !== 'gold' && rawColor !== 'cyan' && rawColor !== 'rose' && rawColor !== 'mint') {
       throw new LibraryError(400, 'Annotation color must be gold, cyan, rose, or mint');
     }
-    return this.#store.createAnnotation(book.id, { page: rawPage, rects, quote, note, color: rawColor as AnnotationColor });
+    const tags = candidate.tags === undefined ? [] : normalizeTags(candidate.tags);
+    return this.#store.createAnnotation(book.id, { page: rawPage, rects, quote, note, color: rawColor as AnnotationColor, tags });
   }
 
   updateAnnotation(bookId: string, annotationId: string, body: unknown): Annotation {
@@ -470,7 +482,7 @@ export class LocalLibrary {
       throw new LibraryError(400, 'Annotation update body must be a JSON object');
     }
     const candidate = body as Record<string, unknown>;
-    const patch: { note?: string; color?: AnnotationColor } = {};
+    const patch: { note?: string; color?: AnnotationColor; tags?: string[] } = {};
     if (candidate.note !== undefined) {
       if (typeof candidate.note !== 'string') throw new LibraryError(400, 'Annotation note must be a string');
       patch.note = candidate.note.replaceAll('\0', '').trim().slice(0, 5000);
@@ -481,9 +493,67 @@ export class LocalLibrary {
       }
       patch.color = candidate.color;
     }
+    if (candidate.tags !== undefined) {
+      if (!Array.isArray(candidate.tags)) throw new LibraryError(400, 'Annotation tags must be an array');
+      patch.tags = normalizeTags(candidate.tags);
+    }
     const updated = this.#store.updateAnnotation(bookId, annotationId, patch);
     if (updated === undefined) throw new LibraryError(404, 'Annotation not found');
     return updated;
+  }
+
+  markAnnotationReviewed(bookId: string, annotationId: string): Annotation {
+    this.getBook(bookId);
+    const updated = this.#store.markAnnotationReviewed(bookId, annotationId);
+    if (updated === undefined) throw new LibraryError(404, 'Annotation not found');
+    return updated;
+  }
+
+  recordReadingTime(bookId: string, body: unknown): ReadingTimeAck {
+    this.getBook(bookId);
+    if (typeof body !== 'object' || body === null || Array.isArray(body)) {
+      throw new LibraryError(400, 'Reading time body must be a JSON object');
+    }
+    const candidate = body as Record<string, unknown>;
+    const rawDay = typeof candidate.day === 'string' ? candidate.day.trim() : '';
+    if (!/^\d{4}-\d{2}-\d{2}$/u.test(rawDay)) {
+      throw new LibraryError(400, 'Reading day must be YYYY-MM-DD');
+    }
+    const rawSeconds = typeof candidate.seconds === 'number' ? Math.round(candidate.seconds) : NaN;
+    if (!Number.isFinite(rawSeconds) || rawSeconds < 1) {
+      throw new LibraryError(400, 'Reading seconds must be a positive integer');
+    }
+    const seconds = Math.min(600, rawSeconds);
+    const rawPages = candidate.pagesTurned === undefined ? 0 : Number(candidate.pagesTurned);
+    const pagesTurned = Number.isFinite(rawPages) && rawPages > 0 ? Math.min(500, Math.round(rawPages)) : 0;
+    const totalBookSeconds = this.#store.recordReadingTime(bookId, rawDay, seconds, pagesTurned);
+    return { ok: true, day: rawDay, totalBookSeconds };
+  }
+
+  getReadingStats(days = 84, today?: string): ReadingStatsSummary {
+    const clampedDays = Math.min(365, Math.max(7, Math.round(days)));
+    const resolvedToday = today && /^\d{4}-\d{2}-\d{2}$/u.test(today)
+      ? today
+      : localTodayIso();
+    return this.#store.readingStats(clampedDays, resolvedToday);
+  }
+
+  reviewAnnotations(options?: {
+    limit?: number;
+    tag?: string;
+    excludeIds?: string[];
+    today?: string;
+  }): AnnotationReviewResult {
+    const limit = Math.min(20, Math.max(1, Math.round(options?.limit ?? 5)));
+    const resolvedToday = options?.today && /^\d{4}-\d{2}-\d{2}$/u.test(options.today)
+      ? options.today
+      : localTodayIso();
+    return this.#store.reviewAnnotations({
+      limit,
+      tag: (options?.tag ?? '').trim(),
+      excludeIds: options?.excludeIds ?? [],
+      today: resolvedToday,
+    });
   }
 
   deleteAnnotation(bookId: string, annotationId: string): void {
@@ -540,17 +610,21 @@ export class LocalLibrary {
     q?: string;
     color?: string;
     collection?: string;
+    tag?: string;
     published?: 'true' | 'all';
     limit?: number;
   }): AnnotationSearchResult {
+    const publishedOnly = (options?.published ?? 'true') !== 'all';
     return {
       items: this.#store.listAllAnnotations({
         q: (options?.q ?? '').trim().slice(0, 200),
         color: (options?.color ?? '').trim(),
         collection: (options?.collection ?? '').trim().slice(0, 200),
-        publishedOnly: (options?.published ?? 'true') !== 'all',
+        tag: (options?.tag ?? '').trim(),
+        publishedOnly,
         limit: Math.min(120, Math.max(1, options?.limit ?? 60)),
       }),
+      availableTags: this.#store.listAnnotationTags(publishedOnly),
     };
   }
 
@@ -737,20 +811,27 @@ export class LocalLibrary {
     ].join('\n');
   }
 
-  exportNotesMarkdown(bookId?: string): string {
+  exportNotesMarkdown(bookId?: string, tag?: string): string {
     if (bookId !== undefined) this.getBook(bookId);
-    const entries = this.#store.listBooksWithNotes(bookId);
+    const normalizedTag = tag ? normalizeTags([tag])[0] ?? '' : '';
+    const entries = this.#store.listBooksWithNotes(bookId).map(entry => ({
+      book: entry.book,
+      bookmarks: normalizedTag ? [] : entry.bookmarks,
+      annotations: normalizedTag
+        ? entry.annotations.filter(ann => ann.tags.includes(normalizedTag))
+        : entry.annotations,
+    })).filter(entry => bookId !== undefined || entry.bookmarks.length > 0 || entry.annotations.length > 0);
     if (bookId !== undefined && entries.length === 1) {
       return this.#formatBookNotesMarkdown(entries[0].book, entries[0].bookmarks, entries[0].annotations, 1);
     }
     const lines: string[] = [
-      '# 星穹档案馆 · 读书笔记与书摘汇总',
+      normalizedTag ? `# 星穹档案馆 · 书摘导出（#${normalizedTag}）` : '# 星穹档案馆 · 读书笔记与书摘汇总',
       '',
       `> 导出时间：${new Date().toISOString()} · 共 ${entries.length} 本含标注或书签藏书`,
       '',
     ];
     if (entries.length === 0) {
-      lines.push('当前书库暂无已保存的书签或划线笔记。', '');
+      lines.push(normalizedTag ? `当前没有包含标签 \`#${normalizedTag}\` 的划线笔记。` : '当前书库暂无已保存的书签或划线笔记。', '');
       return lines.join('\n');
     }
     for (const entry of entries) {
@@ -785,7 +866,8 @@ export class LocalLibrary {
     if (annotations.length > 0) {
       lines.push(`${hSection} 划线与笔记`, '');
       for (const ann of annotations) {
-        lines.push(`${hItem} ${locLabel(ann.page)} · [${ann.color}]`, '', `> ${ann.quote.replace(/\r?\n/gu, '\n> ')}`);
+        const tagSuffix = ann.tags.length > 0 ? ` · ${ann.tags.map(t => `\`#${t}\``).join(' ')}` : '';
+        lines.push(`${hItem} ${locLabel(ann.page)} · [${ann.color}]${tagSuffix}`, '', `> ${ann.quote.replace(/\r?\n/gu, '\n> ')}`);
         if (ann.note) lines.push('', ann.note);
         lines.push('');
       }

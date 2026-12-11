@@ -3,6 +3,7 @@ import { HtmlCanvasTexture, supportsHtmlInCanvas, type DrawableCanvasElement } f
 import { LibraryClient } from './library-client';
 import type { Annotation, AnnotationColor, Bookmark, EpubBookContent, LibraryBook } from './library-contract';
 import { openNoteDialog } from './note-dialog';
+import { createReadingTracker } from './reading-tracker';
 
 export type EpubTheme = 'night' | 'sepia' | 'paper';
 export type EpubViewMode = '2d' | '3d';
@@ -28,6 +29,15 @@ export function createEpubReader({ renderer, camera, invalidate, onClose, onView
   onViewModeChange?: (mode: EpubViewMode) => void;
 }) {
   const client = new LibraryClient();
+  const readingTracker = createReadingTracker(client);
+  let firstChapterShown = false;
+  function collectSuggestedTags(): string[] {
+    const seen = new Set<string>();
+    for (const ann of annotations) {
+      for (const tag of ann.tags ?? []) seen.add(tag);
+    }
+    return [...seen];
+  }
   const htmlInCanvasSupported = supportsHtmlInCanvas();
   const canvas = renderer.domElement as DrawableCanvasElement;
   const root = document.createElement('section');
@@ -558,6 +568,16 @@ export function createEpubReader({ renderer, camera, invalidate, onClose, onView
         noteP.textContent = item.note;
         card.append(noteP);
       }
+      if (item.tags?.length) {
+        const tagRow = document.createElement('div');
+        tagRow.className = 'reader-note-tags';
+        for (const tag of item.tags) {
+          const span = document.createElement('span');
+          span.textContent = `#${tag}`;
+          tagRow.append(span);
+        }
+        card.append(tagRow);
+      }
       const actions = document.createElement('div');
       actions.className = 'reader-note-actions';
       const jump = document.createElement('button');
@@ -573,10 +593,12 @@ export function createEpubReader({ renderer, camera, invalidate, onClose, onView
           quote: item.quote,
           note: item.note ?? '',
           color: item.color,
+          tags: item.tags ?? [],
+          suggestedTags: collectSuggestedTags(),
           allowColorChange: false,
           allowDelete: true,
         }).then(res => {
-          if (res?.action === 'save') void updateAnnotationNote(item.id, res.note);
+          if (res?.action === 'save') void updateAnnotationNote(item.id, res.note, res.tags);
           else if (res?.action === 'delete') void removeAnnotation(item.id);
         });
       });
@@ -623,7 +645,7 @@ export function createEpubReader({ renderer, camera, invalidate, onClose, onView
     }
   }
 
-  async function createHighlight(quote: string, color: AnnotationColor, note = '') {
+  async function createHighlight(quote: string, color: AnnotationColor, note = '', tags: string[] = []) {
     if (!currentBook) return;
     try {
       const created = await client.addAnnotation(currentBook.id, {
@@ -632,6 +654,7 @@ export function createEpubReader({ renderer, camera, invalidate, onClose, onView
         quote,
         note,
         color,
+        tags,
       });
       annotations = [...annotations, created].sort((a, b) => a.page - b.page);
       highlightChapterMarks();
@@ -642,10 +665,13 @@ export function createEpubReader({ renderer, camera, invalidate, onClose, onView
     }
   }
 
-  async function updateAnnotationNote(id: string, note: string) {
+  async function updateAnnotationNote(id: string, note: string, tags?: string[]) {
     if (!currentBook) return;
     try {
-      const updated = await client.updateAnnotation(currentBook.id, id, { note });
+      const updated = await client.updateAnnotation(currentBook.id, id, {
+        note,
+        ...(tags !== undefined ? { tags } : {}),
+      });
       annotations = annotations.map(item => (item.id === id ? updated : item));
       highlightChapterMarks();
       renderNotesPanel();
@@ -713,6 +739,8 @@ export function createEpubReader({ renderer, camera, invalidate, onClose, onView
     }
     updateProgressBar();
     if (viewMode === '3d') { htmlTextureDirty = true; canvas.requestPaint?.(); invalidate(); }
+    if (firstChapterShown) readingTracker.recordPageTurn();
+    firstChapterShown = true;
     void client.saveReadingState(currentBook.id, { page: clamped, layout: 'single', zoom: 1 }).catch(() => {});
   }
 
@@ -784,6 +812,8 @@ export function createEpubReader({ renderer, camera, invalidate, onClose, onView
       bookmarks = savedBookmarks;
       annotations = savedAnnotations;
       const start = initialChapter ?? savedState?.page ?? 1;
+      firstChapterShown = false;
+      readingTracker.start(book.id);
       showChapter(start);
       renderNotesPanel();
       contentEl.focus({ preventScroll: true });
@@ -797,6 +827,8 @@ export function createEpubReader({ renderer, camera, invalidate, onClose, onView
 
   function close() {
     if (!active) return;
+    readingTracker.stop();
+    firstChapterShown = false;
     exit3DMode(false);
     active = false;
     ++generation;
@@ -913,10 +945,12 @@ export function createEpubReader({ renderer, camera, invalidate, onClose, onView
       quote: item.quote,
       note: item.note ?? '',
       color: item.color,
+      tags: item.tags ?? [],
+      suggestedTags: collectSuggestedTags(),
       allowColorChange: false,
       allowDelete: true,
     }).then(res => {
-      if (res?.action === 'save') void updateAnnotationNote(item.id, res.note);
+      if (res?.action === 'save') void updateAnnotationNote(item.id, res.note, res.tags);
       else if (res?.action === 'delete') void removeAnnotation(item.id);
     });
   });
@@ -947,9 +981,10 @@ export function createEpubReader({ renderer, camera, invalidate, onClose, onView
         title: '添加高亮与批注',
         quote: draft.quote,
         color: 'gold',
+        suggestedTags: collectSuggestedTags(),
         allowColorChange: true,
       }).then(res => {
-        if (res?.action === 'save') void createHighlight(draft.quote, res.color, res.note);
+        if (res?.action === 'save') void createHighlight(draft.quote, res.color, res.note, res.tags);
       });
     }
   });

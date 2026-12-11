@@ -1,5 +1,6 @@
 import { LibraryClient } from './library-client';
-import type { BookSort, DocumentFormat, LibraryBook } from './library-contract';
+import type { AnnotationHit, BookSort, DocumentFormat, LibraryBook, ReadingStatsSummary, TagCount } from './library-contract';
+import { openNoteDialog } from './note-dialog';
 import './library-panel.css';
 
 export function installLibraryPanel({ onRead, onLocate, onLibraryChanged, onOpen, onClose }: {
@@ -36,6 +37,11 @@ export function installLibraryPanel({ onRead, onLocate, onLibraryChanged, onOpen
       </div>
     </header>
     <div id="library-stats" class="library-stats" aria-label="书库概览统计"></div>
+    <div class="library-tabs" role="tablist" aria-label="工作台视图">
+      <button id="library-tab-catalog" type="button" role="tab" aria-selected="true" data-tab="catalog">藏书与检索</button>
+      <button id="library-tab-stats" type="button" role="tab" aria-selected="false" data-tab="stats">阅读足迹</button>
+      <button id="library-tab-review" type="button" role="tab" aria-selected="false" data-tab="review">书摘回顾</button>
+    </div>
     <section id="library-recent" class="library-recent" aria-label="继续阅读" hidden>
       <p class="library-section-eyebrow">CONTINUE READING / 最近在读</p>
       <div id="library-recent-list" class="library-recent-list"></div>
@@ -86,9 +92,12 @@ export function installLibraryPanel({ onRead, onLocate, onLibraryChanged, onOpen
       </label>
       <button type="submit">搜索</button>
     </form>
+    <div id="library-tag-bar" class="library-tag-bar" hidden></div>
     <p id="library-status" role="status" aria-live="polite"></p>
     <div id="library-results" class="library-results" aria-busy="false"></div>
-    <footer class="library-pagination">
+    <section id="library-footprint" class="library-footprint" hidden></section>
+    <section id="library-review" class="library-review" hidden></section>
+    <footer id="library-pagination" class="library-pagination">
       <button id="library-prev" type="button">上一页</button>
       <span id="library-page"></span>
       <button id="library-next" type="button">下一页</button>
@@ -118,6 +127,17 @@ export function installLibraryPanel({ onRead, onLocate, onLibraryChanged, onOpen
   const exportBtn = panel.querySelector<HTMLButtonElement>('#library-export-md')!;
   const quickFileInput = panel.querySelector<HTMLInputElement>('#library-quick-file')!;
   const quickFolderInput = panel.querySelector<HTMLInputElement>('#library-quick-folder')!;
+  const searchForm = panel.querySelector<HTMLFormElement>('#library-search-form')!;
+  const tagBar = panel.querySelector<HTMLElement>('#library-tag-bar')!;
+  const footprintSection = panel.querySelector<HTMLElement>('#library-footprint')!;
+  const reviewSection = panel.querySelector<HTMLElement>('#library-review')!;
+  const paginationFooter = panel.querySelector<HTMLElement>('#library-pagination')!;
+  const tabButtons = [...panel.querySelectorAll<HTMLButtonElement>('.library-tabs [role="tab"]')];
+  let activeTab: 'catalog' | 'stats' | 'review' = 'catalog';
+  let activeTag = '';
+  let reviewTag = '';
+  let reviewShownIds: string[] = [];
+  let availableTagCounts: TagCount[] = [];
   let page = 1, total = 0, generation = 0, choosing = false, opened = false, uploading = false;
   let searchDebounce: number | undefined;
   const pageSize = 24;
@@ -261,15 +281,16 @@ export function installLibraryPanel({ onRead, onLocate, onLibraryChanged, onOpen
 
   exportBtn.addEventListener('click', async () => {
     try {
-      const md = await client.exportNotesMarkdown();
+      const tagToExport = activeTab === 'catalog' && scope.value === 'notes' && activeTag ? activeTag : undefined;
+      const md = await client.exportNotesMarkdown(undefined, tagToExport);
       const blob = new Blob([md], { type: 'text/markdown;charset=utf-8' });
       const url = URL.createObjectURL(blob);
       const link = document.createElement('a');
       link.href = url;
-      link.download = 'stellar-library-notes.md';
+      link.download = tagToExport ? `stellar-library-notes-${tagToExport}.md` : 'stellar-library-notes.md';
       link.click();
       setTimeout(() => URL.revokeObjectURL(url), 1000);
-      message('已导出全库书签与划线笔记（Markdown）。');
+      message(tagToExport ? `已导出标签 #${tagToExport} 的书摘（Markdown）。` : '已导出全库书签与划线笔记（Markdown）。');
     } catch (error) {
       message(error instanceof Error ? error.message : '导出书摘失败。', true);
     }
@@ -327,7 +348,321 @@ export function installLibraryPanel({ onRead, onLocate, onLibraryChanged, onOpen
     recentSection.hidden = false;
   }
 
+  function syncExportLabel() {
+    exportBtn.textContent = activeTab === 'catalog' && scope.value === 'notes' && activeTag
+      ? `导出 #${activeTag} 书摘 ↓`
+      : '导出全库书摘 ↓';
+  }
+
+  function renderTagBar(tags: TagCount[]) {
+    availableTagCounts = tags;
+    if (activeTab !== 'catalog' || scope.value !== 'notes' || tags.length === 0) {
+      tagBar.hidden = true;
+      tagBar.replaceChildren();
+      return;
+    }
+    tagBar.replaceChildren();
+    const allBtn = document.createElement('button');
+    allBtn.type = 'button';
+    allBtn.className = 'library-tag-chip';
+    allBtn.setAttribute('aria-pressed', String(activeTag === ''));
+    allBtn.textContent = '全部标签';
+    allBtn.addEventListener('click', () => { activeTag = ''; syncExportLabel(); void load(); });
+    tagBar.append(allBtn);
+    for (const entry of tags) {
+      const chip = document.createElement('button');
+      chip.type = 'button';
+      chip.className = 'library-tag-chip';
+      chip.setAttribute('aria-pressed', String(activeTag === entry.tag));
+      chip.textContent = `#${entry.tag} (${entry.count})`;
+      chip.addEventListener('click', () => {
+        activeTag = activeTag === entry.tag ? '' : entry.tag;
+        syncExportLabel();
+        void load();
+      });
+      tagBar.append(chip);
+    }
+    tagBar.hidden = false;
+  }
+
+  function formatDuration(seconds: number): string {
+    if (seconds < 60) return `${seconds} 秒`;
+    const mins = Math.round(seconds / 60);
+    if (mins < 60) return `${mins} 分钟`;
+    const hours = Math.floor(mins / 60);
+    const rem = mins % 60;
+    return rem > 0 ? `${hours} 小时 ${rem} 分` : `${hours} 小时`;
+  }
+
+  function heatLevel(seconds: number): number {
+    if (seconds <= 0) return 0;
+    if (seconds < 600) return 1;
+    if (seconds < 1800) return 2;
+    if (seconds < 3600) return 3;
+    return 4;
+  }
+
+  function renderFootprint(stats: ReadingStatsSummary) {
+    footprintSection.replaceChildren();
+    const cards = document.createElement('div');
+    cards.className = 'footprint-kpis';
+    cards.innerHTML = `
+      <article class="footprint-kpi"><span>今日阅读</span><strong>${formatDuration(stats.todaySeconds)}</strong><small>${stats.today}</small></article>
+      <article class="footprint-kpi"><span>近 7 天</span><strong>${formatDuration(stats.weekSeconds)}</strong><small>本周累计专注</small></article>
+      <article class="footprint-kpi"><span>累计足迹</span><strong>${formatDuration(stats.totalSeconds)}</strong><small>共翻阅 ${stats.totalPagesTurned} 页/章</small></article>
+      <article class="footprint-kpi"><span>连续阅读</span><strong>${stats.currentStreakDays} 天</strong><small>最长 ${stats.longestStreakDays} 天 · 完读 ${stats.finishedBooks} 本</small></article>`;
+    footprintSection.append(cards);
+
+    const heatBox = document.createElement('div');
+    heatBox.className = 'footprint-heatmap-box';
+    const heatHead = document.createElement('div');
+    heatHead.className = 'footprint-section-head';
+    heatHead.innerHTML = `<strong>近 12 周阅读热力图</strong><div class="footprint-legend"><span>少</span><i data-level="0"></i><i data-level="1"></i><i data-level="2"></i><i data-level="3"></i><i data-level="4"></i><span>多</span></div>`;
+    const heatGrid = document.createElement('div');
+    heatGrid.className = 'footprint-heatmap';
+    for (const day of stats.daily) {
+      const cell = document.createElement('span');
+      cell.className = 'footprint-cell';
+      cell.dataset.level = String(heatLevel(day.seconds));
+      const label = `${day.day}：阅读 ${formatDuration(day.seconds)}，翻页 ${day.pagesTurned}`;
+      cell.title = label;
+      cell.setAttribute('aria-label', label);
+      heatGrid.append(cell);
+    }
+    heatBox.append(heatHead, heatGrid);
+    footprintSection.append(heatBox);
+
+    if (stats.totalSeconds === 0) {
+      const empty = document.createElement('div');
+      empty.className = 'footprint-empty';
+      empty.innerHTML = '<p>还没有阅读时长记录。打开任意 PDF 或 EPUB 开始阅读，系统会无感累计你的专注足迹。</p>';
+      const backBtn = document.createElement('button');
+      backBtn.type = 'button';
+      backBtn.textContent = '去藏书与检索选一本书 →';
+      backBtn.addEventListener('click', () => setTab('catalog'));
+      empty.append(backBtn);
+      footprintSection.append(empty);
+      return;
+    }
+
+    if (stats.topBooks.length > 0) {
+      const topBox = document.createElement('div');
+      topBox.className = 'footprint-top-box';
+      const head = document.createElement('div');
+      head.className = 'footprint-section-head';
+      head.innerHTML = '<strong>单书阅读时长排行</strong><small>点击直达上次阅读位置</small>';
+      const list = document.createElement('div');
+      list.className = 'footprint-top-list';
+      for (const book of stats.topBooks) {
+        const unit = book.format === 'epub' ? '章' : '页';
+        const cur = book.currentPage ? Math.min(book.pageCount, Math.max(1, book.currentPage)) : 0;
+        const pct = cur > 0 ? Math.round((cur / Math.max(1, book.pageCount)) * 100) : 0;
+        const btn = document.createElement('button');
+        btn.type = 'button';
+        btn.className = 'footprint-book-row';
+        btn.innerHTML = `
+          <img src="${book.coverUrl}" alt="" width="38" height="52" loading="lazy" />
+          <div class="footprint-book-meta">
+            <strong></strong>
+            <small>${book.format.toUpperCase()} · 最近 ${book.lastReadDay}${cur > 0 ? ` · 第 ${cur}/${book.pageCount} ${unit} (${pct}%)` : ''}</small>
+          </div>
+          <span class="footprint-book-time">${formatDuration(book.totalSeconds)}</span>`;
+        btn.querySelector('strong')!.textContent = book.title;
+        btn.addEventListener('click', () => { void choose(book.bookId, cur > 0 ? cur : undefined); });
+        list.append(btn);
+      }
+      topBox.append(head, list);
+      footprintSection.append(topBox);
+    }
+  }
+
+  function renderReviewCards(items: AnnotationHit[], totalMatching: number, reviewedToday: number) {
+    reviewSection.replaceChildren();
+    const bar = document.createElement('div');
+    bar.className = 'review-toolbar';
+    const tagSelect = document.createElement('select');
+    tagSelect.setAttribute('aria-label', '按标签筛选回顾');
+    tagSelect.append(new Option('全部标签书摘', ''));
+    for (const entry of availableTagCounts) {
+      tagSelect.append(new Option(`#${entry.tag} (${entry.count})`, entry.tag));
+    }
+    tagSelect.value = reviewTag;
+    tagSelect.addEventListener('change', () => {
+      reviewTag = tagSelect.value;
+      reviewShownIds = [];
+      void loadReview();
+    });
+
+    const shuffleBtn = document.createElement('button');
+    shuffleBtn.type = 'button';
+    shuffleBtn.textContent = '换一批 ↻';
+    shuffleBtn.addEventListener('click', () => { void loadReview(); });
+
+    const counter = document.createElement('span');
+    counter.className = 'review-today-badge';
+    counter.textContent = `今日已重温 ${reviewedToday} 条 · 候选池 ${totalMatching} 条`;
+    bar.append(tagSelect, shuffleBtn, counter);
+    reviewSection.append(bar);
+
+    if (items.length === 0) {
+      const empty = document.createElement('div');
+      empty.className = 'footprint-empty';
+      empty.innerHTML = '<p>暂无可回顾的划线书摘。在阅读 PDF 或 EPUB 时划选正文并保存高亮，这里会自动沉淀为你可随时重温的知识卡片。</p>';
+      reviewSection.append(empty);
+      return;
+    }
+
+    const grid = document.createElement('div');
+    grid.className = 'review-cards';
+    for (const item of items) {
+      const unitLabel = item.format === 'epub' ? `第 ${item.page} 章` : `第 ${item.page} 页`;
+      const card = document.createElement('article');
+      card.className = 'review-card';
+      card.dataset.color = item.color;
+      const meta = document.createElement('div');
+      meta.className = 'review-card-meta';
+      meta.textContent = `${item.title} · ${unitLabel}${item.reviewedAt ? ` · 上次重温 ${item.reviewedAt.slice(0, 10)}` : ' · 尚未重温'}`;
+      const quote = document.createElement('blockquote');
+      quote.textContent = item.quote;
+      card.append(meta, quote);
+      if (item.note) {
+        const noteP = document.createElement('p');
+        noteP.className = 'review-card-note';
+        noteP.textContent = item.note;
+        card.append(noteP);
+      }
+      if (item.tags.length > 0) {
+        const tagRow = document.createElement('div');
+        tagRow.className = 'reader-note-tags';
+        for (const t of item.tags) {
+          const span = document.createElement('span');
+          span.textContent = `#${t}`;
+          tagRow.append(span);
+        }
+        card.append(tagRow);
+      }
+      const actions = document.createElement('div');
+      actions.className = 'review-card-actions';
+      const markBtn = document.createElement('button');
+      markBtn.type = 'button';
+      markBtn.className = 'review-mark-btn';
+      markBtn.textContent = '已重温 ✓';
+      markBtn.addEventListener('click', async () => {
+        markBtn.disabled = true;
+        try {
+          await client.markAnnotationReviewed(item.bookId, item.id);
+          card.classList.add('is-reviewed');
+          reviewedToday += 1;
+          counter.textContent = `今日已重温 ${reviewedToday} 条 · 候选池 ${totalMatching} 条`;
+          message('已标记为今日重温。');
+        } catch {
+          markBtn.disabled = false;
+          message('标记重温失败，请重试。', true);
+        }
+      });
+      const editBtn = document.createElement('button');
+      editBtn.type = 'button';
+      editBtn.textContent = '编辑笔记/标签';
+      editBtn.addEventListener('click', () => {
+        void openNoteDialog({
+          title: `编辑《${item.title}》书摘`,
+          quote: item.quote,
+          note: item.note,
+          color: item.color,
+          tags: item.tags,
+          suggestedTags: availableTagCounts.map(t => t.tag),
+          allowColorChange: true,
+        }).then(async res => {
+          if (res?.action !== 'save') return;
+          try {
+            const updated = await client.updateAnnotation(item.bookId, item.id, {
+              note: res.note,
+              color: res.color,
+              tags: res.tags,
+            });
+            item.note = updated.note;
+            item.color = updated.color;
+            item.tags = updated.tags;
+            renderReviewCards(items, totalMatching, reviewedToday);
+            message('已更新书摘笔记与标签。');
+          } catch {
+            message('更新书摘失败。', true);
+          }
+        });
+      });
+      const jumpBtn = document.createElement('button');
+      jumpBtn.type = 'button';
+      jumpBtn.textContent = `直达${unitLabel}`;
+      jumpBtn.addEventListener('click', () => { void choose(item.bookId, item.page); });
+      actions.append(markBtn, editBtn, jumpBtn);
+      card.append(actions);
+      grid.append(card);
+    }
+    reviewSection.append(grid);
+  }
+
+  async function loadFootprint() {
+    const request = ++generation;
+    message('正在汇总近 12 周阅读足迹…');
+    try {
+      const stats = await client.readingStats(84);
+      if (request !== generation || !panel.open || activeTab !== 'stats') return;
+      renderFootprint(stats);
+      message(stats.totalSeconds > 0 ? `累计已专注阅读 ${formatDuration(stats.totalSeconds)}。` : '尚未记录到阅读时长。');
+    } catch (error) {
+      if (request === generation && panel.open) {
+        message(error instanceof Error ? error.message : '读取阅读统计失败。', true);
+      }
+    }
+  }
+
+  async function loadReview() {
+    const request = ++generation;
+    message('正在抽取待重温书摘…');
+    try {
+      const [reviewRes, tagsRes] = await Promise.all([
+        client.reviewAnnotations({ limit: 5, tag: reviewTag, exclude: reviewShownIds }),
+        availableTagCounts.length === 0 ? client.allAnnotations({ limit: 1 }) : Promise.resolve(null),
+      ]);
+      if (request !== generation || !panel.open || activeTab !== 'review') return;
+      if (tagsRes) availableTagCounts = tagsRes.availableTags;
+      reviewShownIds = reviewRes.items.map(i => i.id);
+      renderReviewCards(reviewRes.items, reviewRes.totalMatching, reviewRes.reviewedToday);
+      message(reviewRes.items.length ? `已抽取 ${reviewRes.items.length} 条书摘卡片供重温。` : '暂无匹配的书摘卡片。');
+    } catch (error) {
+      if (request === generation && panel.open) {
+        message(error instanceof Error ? error.message : '读取书摘回顾失败。', true);
+      }
+    }
+  }
+
+  function setTab(nextTab: 'catalog' | 'stats' | 'review') {
+    activeTab = nextTab;
+    for (const btn of tabButtons) {
+      btn.setAttribute('aria-selected', String(btn.dataset.tab === nextTab));
+    }
+    const isCatalog = nextTab === 'catalog';
+    searchForm.hidden = !isCatalog;
+    results.hidden = !isCatalog;
+    paginationFooter.hidden = !isCatalog;
+    if (!isCatalog) {
+      recentSection.hidden = true;
+      tagBar.hidden = true;
+    }
+    footprintSection.hidden = nextTab !== 'stats';
+    reviewSection.hidden = nextTab !== 'review';
+    syncExportLabel();
+    if (nextTab === 'stats') void loadFootprint();
+    else if (nextTab === 'review') void loadReview();
+    else void load();
+  }
+
   async function load() {
+    if (activeTab !== 'catalog') {
+      if (activeTab === 'stats') await loadFootprint();
+      else await loadReview();
+      return;
+    }
     const request = ++generation;
     choosing = false;
     const isCatalog = scope.value === 'catalog';
@@ -335,6 +670,7 @@ export function installLibraryPanel({ onRead, onLocate, onLibraryChanged, onOpen
     formatWrap.hidden = !isCatalog;
     readingWrap.hidden = !isCatalog;
     sortWrap.hidden = !isCatalog;
+    syncExportLabel();
     results.setAttribute('aria-busy', 'true');
     results.replaceChildren();
     previous.disabled = next.disabled = true;
@@ -348,8 +684,10 @@ export function installLibraryPanel({ onRead, onLocate, onLibraryChanged, onOpen
           q: trimmed,
           color: colorSelect.value,
           collection: collection.value,
+          tag: activeTag,
         });
         if (request !== generation || !panel.open) return;
+        renderTagBar(res.availableTags);
         for (const hit of res.items) {
           const unitLabel = hit.format === 'epub' ? `第 ${hit.page} 章` : `第 ${hit.page} 页`;
           const card = document.createElement('article');
@@ -370,6 +708,23 @@ export function installLibraryPanel({ onRead, onLocate, onLibraryChanged, onOpen
             note.className = 'library-note-body';
             note.textContent = `批注：${hit.note}`;
             info.append(note);
+          }
+          if (hit.tags.length > 0) {
+            const tagRow = document.createElement('div');
+            tagRow.className = 'reader-note-tags';
+            for (const tag of hit.tags) {
+              const tagBtn = document.createElement('button');
+              tagBtn.type = 'button';
+              tagBtn.className = 'library-inline-tag';
+              tagBtn.textContent = `#${tag}`;
+              tagBtn.addEventListener('click', () => {
+                activeTag = activeTag === tag ? '' : tag;
+                syncExportLabel();
+                void load();
+              });
+              tagRow.append(tagBtn);
+            }
+            info.append(tagRow);
           }
           const actionRow = document.createElement('div');
           actionRow.className = 'library-card-actions';
@@ -392,7 +747,7 @@ export function installLibraryPanel({ onRead, onLocate, onLibraryChanged, onOpen
       } finally { if (request === generation) results.setAttribute('aria-busy', 'false'); }
       return;
     }
-
+    tagBar.hidden = true;
     if (scope.value === 'fulltext') {
       recentSection.hidden = true;
       if (!trimmed) {
@@ -548,6 +903,12 @@ export function installLibraryPanel({ onRead, onLocate, onLibraryChanged, onOpen
     searchDebounce = window.setTimeout(() => { page = 1; void load(); }, 220);
   });
   scope.addEventListener('change', () => { page = 1; void load(); });
+  for (const btn of tabButtons) {
+    btn.addEventListener('click', () => {
+      const tab = btn.dataset.tab as 'catalog' | 'stats' | 'review';
+      if (tab && tab !== activeTab) setTab(tab);
+    });
+  }
   formatSelect.addEventListener('change', () => { page = 1; void load(); });
   readingSelect.addEventListener('change', () => { page = 1; void load(); });
   sortSelect.addEventListener('change', () => { page = 1; void load(); });

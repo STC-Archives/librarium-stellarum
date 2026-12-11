@@ -1037,6 +1037,37 @@ html[data-reading][data-pdf-filter="night"] .clean-pdf-page canvas {
   font-size: 13px;
   line-height: 1.6;
 }
+.note-dialog-label input[type="text"] {
+  width: 100%;
+  min-height: 36px;
+  padding: 6px 10px;
+  border: 1px solid #597c7c;
+  border-radius: 7px;
+  background: #0a1b24;
+  color: #edf6f1;
+  font: inherit;
+  font-size: 13px;
+}
+.note-dialog-tag-chips { display: flex; flex-wrap: wrap; gap: 6px; }
+.note-tag-chip {
+  min-height: 26px;
+  padding: 0 9px;
+  border-radius: 999px;
+  border: 1px solid var(--line);
+  background: #0e222d;
+  color: #b7d2cf;
+  font-size: 11px;
+}
+.note-tag-chip[aria-pressed="true"] { border-color: var(--gold); color: var(--gold); background: rgba(230, 190, 86, 0.14); }
+.reader-note-tags { display: flex; flex-wrap: wrap; gap: 5px; margin-top: 6px; }
+.reader-note-tags span {
+  padding: 1px 7px;
+  border-radius: 999px;
+  border: 1px solid rgba(230, 190, 86, 0.35);
+  background: rgba(230, 190, 86, 0.08);
+  color: #e6c97a;
+  font-size: 10px;
+}
 .note-dialog-actions { display: flex; align-items: center; gap: 8px; }
 .note-dialog-spacer { flex: 1; }
 .note-dialog-actions button {

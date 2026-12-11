@@ -1,9 +1,22 @@
 import type { AnnotationColor } from './library-contract';
 
 export type NoteDialogResult =
-  | { action: 'save'; note: string; color: AnnotationColor }
+  | { action: 'save'; note: string; color: AnnotationColor; tags: string[] }
   | { action: 'delete' }
   | null;
+
+function parseTagInput(raw: string): string[] {
+  const seen = new Set<string>();
+  const out: string[] = [];
+  for (const part of raw.split(/[,，\s]+/u)) {
+    const cleaned = part.trim().replace(/^#+/u, '').toLowerCase().slice(0, 24);
+    if (!cleaned || seen.has(cleaned)) continue;
+    seen.add(cleaned);
+    out.push(cleaned);
+    if (out.length >= 8) break;
+  }
+  return out;
+}
 
 const COLORS: Array<{ id: AnnotationColor; label: string }> = [
   { id: 'gold', label: '暖金' },
@@ -32,6 +45,10 @@ function ensureDialog(): HTMLDialogElement {
       <label class="note-dialog-label">批注内容
         <textarea id="note-dialog-input" rows="4" maxlength="2000" placeholder="写下你的思考、摘要或问题…（Ctrl/Cmd + Enter 保存）"></textarea>
       </label>
+      <label class="note-dialog-label">标签（可选，逗号或空格分隔）
+        <input id="note-dialog-tags" type="text" maxlength="160" placeholder="例如：宇宙学, 哲学, 方法论" />
+      </label>
+      <div id="note-dialog-tag-chips" class="note-dialog-tag-chips" hidden></div>
       <footer class="note-dialog-actions">
         <button type="button" id="note-dialog-delete" class="note-dialog-danger" hidden>删除高亮</button>
         <div class="note-dialog-spacer"></div>
@@ -52,6 +69,8 @@ export function openNoteDialog(options: {
   quote?: string;
   note?: string;
   color?: AnnotationColor;
+  tags?: string[];
+  suggestedTags?: string[];
   allowColorChange?: boolean;
   allowDelete?: boolean;
 }): Promise<NoteDialogResult> {
@@ -61,10 +80,11 @@ export function openNoteDialog(options: {
   const quoteEl = dialog.querySelector<HTMLElement>('#note-dialog-quote')!;
   const colorsEl = dialog.querySelector<HTMLElement>('#note-dialog-colors')!;
   const input = dialog.querySelector<HTMLTextAreaElement>('#note-dialog-input')!;
+  const tagsInput = dialog.querySelector<HTMLInputElement>('#note-dialog-tags')!;
+  const tagChipsEl = dialog.querySelector<HTMLElement>('#note-dialog-tag-chips')!;
   const deleteBtn = dialog.querySelector<HTMLButtonElement>('#note-dialog-delete')!;
   const cancelBtns = [...dialog.querySelectorAll<HTMLButtonElement>('[data-note-cancel]')];
   const colorBtns = [...colorsEl.querySelectorAll<HTMLButtonElement>('.note-color-chip')];
-
   let selectedColor: AnnotationColor = options.color ?? 'gold';
   titleEl.textContent = options.title;
   if (options.quote) {
@@ -77,6 +97,23 @@ export function openNoteDialog(options: {
   colorsEl.hidden = options.allowColorChange === false;
   deleteBtn.hidden = !options.allowDelete;
   input.value = options.note ?? '';
+  tagsInput.value = (options.tags ?? []).join(', ');
+
+  const suggestions = [...new Set([...(options.tags ?? []), ...(options.suggestedTags ?? [])])].slice(0, 10);
+  tagChipsEl.replaceChildren();
+  if (suggestions.length > 0) {
+    for (const tag of suggestions) {
+      const chip = document.createElement('button');
+      chip.type = 'button';
+      chip.className = 'note-tag-chip';
+      chip.dataset.tag = tag;
+      chip.textContent = `#${tag}`;
+      tagChipsEl.append(chip);
+    }
+    tagChipsEl.hidden = false;
+  } else {
+    tagChipsEl.hidden = true;
+  }
 
   function syncColors() {
     quoteEl.dataset.color = selectedColor;
@@ -84,7 +121,14 @@ export function openNoteDialog(options: {
       btn.setAttribute('aria-pressed', String(btn.dataset.color === selectedColor));
     }
   }
+  function syncTagChips() {
+    const activeSet = new Set(parseTagInput(tagsInput.value));
+    for (const btn of tagChipsEl.querySelectorAll<HTMLButtonElement>('.note-tag-chip')) {
+      btn.setAttribute('aria-pressed', String(activeSet.has(btn.dataset.tag ?? '')));
+    }
+  }
   syncColors();
+  syncTagChips();
 
   return new Promise(resolve => {
     let settled = false;
@@ -102,9 +146,19 @@ export function openNoteDialog(options: {
       selectedColor = btn.dataset.color as AnnotationColor;
       syncColors();
     };
+    const onTagChipClick = (e: Event) => {
+      const btn = (e.target as HTMLElement | null)?.closest<HTMLButtonElement>('.note-tag-chip');
+      const tag = btn?.dataset.tag;
+      if (!tag) return;
+      const current = parseTagInput(tagsInput.value);
+      const next = current.includes(tag) ? current.filter(t => t !== tag) : [...current, tag].slice(0, 8);
+      tagsInput.value = next.join(', ');
+      syncTagChips();
+    };
+    const onTagsInput = () => syncTagChips();
     const onSubmit = (e: SubmitEvent) => {
       e.preventDefault();
-      finish({ action: 'save', note: input.value.trim(), color: selectedColor });
+      finish({ action: 'save', note: input.value.trim(), color: selectedColor, tags: parseTagInput(tagsInput.value) });
     };
     const onDelete = () => finish({ action: 'delete' });
     const onCancelClick = () => finish(null);
@@ -112,7 +166,7 @@ export function openNoteDialog(options: {
     const onKeyDown = (e: KeyboardEvent) => {
       if ((e.metaKey || e.ctrlKey) && e.key === 'Enter') {
         e.preventDefault();
-        finish({ action: 'save', note: input.value.trim(), color: selectedColor });
+        finish({ action: 'save', note: input.value.trim(), color: selectedColor, tags: parseTagInput(tagsInput.value) });
       }
     };
     const onBackdropClick = (e: MouseEvent) => {
@@ -121,6 +175,8 @@ export function openNoteDialog(options: {
 
     function cleanup() {
       colorsEl.removeEventListener('click', onColorClick);
+      tagChipsEl.removeEventListener('click', onTagChipClick);
+      tagsInput.removeEventListener('input', onTagsInput);
       form.removeEventListener('submit', onSubmit);
       deleteBtn.removeEventListener('click', onDelete);
       for (const btn of cancelBtns) btn.removeEventListener('click', onCancelClick);
@@ -130,13 +186,14 @@ export function openNoteDialog(options: {
     }
 
     colorsEl.addEventListener('click', onColorClick);
+    tagChipsEl.addEventListener('click', onTagChipClick);
+    tagsInput.addEventListener('input', onTagsInput);
     form.addEventListener('submit', onSubmit);
     deleteBtn.addEventListener('click', onDelete);
     for (const btn of cancelBtns) btn.addEventListener('click', onCancelClick);
     dialog.addEventListener('cancel', onNativeCancel);
     dialog.addEventListener('click', onBackdropClick);
     input.addEventListener('keydown', onKeyDown);
-
     dialog.showModal();
     input.focus({ preventScroll: true });
     input.setSelectionRange(input.value.length, input.value.length);

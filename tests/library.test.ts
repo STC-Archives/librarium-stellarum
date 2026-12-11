@@ -6,7 +6,7 @@ import { join } from 'node:path';
 import type { AddressInfo } from 'node:net';
 import { request as httpRequest } from 'node:http';
 import { createHash } from 'node:crypto';
-import type { Annotation, AnnotationSearchResult, Bookmark, BookPage, ImportJob, LibraryBook, LibraryInfo, ReadingState, StorageCleanupResult, StorageSummary } from '../library-contract.ts';
+import type { Annotation, AnnotationReviewResult, AnnotationSearchResult, Bookmark, BookPage, ImportJob, LibraryBook, LibraryInfo, ReadingState, ReadingStatsSummary, StorageCleanupResult, StorageSummary } from '../library-contract.ts';
 
 const sample = await readFile(new URL('../public/books/zh-0087_read.pdf', import.meta.url));
 const damaged = await readFile(new URL('./fixtures/damaged.pdf', import.meta.url));
@@ -763,5 +763,92 @@ test('Book list supports format, reading=active, and sort=recent|title|progress 
 
     const byProgress = await json<BookPage>(app, '/api/books?published=true&sort=progress');
     assert.equal(byProgress.items[0].id, epubJob.bookId!);
+  });
+});
+
+test('Reading time tracking aggregates daily minutes and computes streaks', async () => {
+  await isolated(async app => {
+    const job = await upload(app, 'cosmos.pdf', sample);
+    assert.equal(job.status, 'ready');
+    const bookId = job.bookId!;
+    await json<LibraryBook>(app, `/api/books/${bookId}`, 'PATCH', { published: true });
+
+    await json(app, `/api/books/${bookId}/reading-time`, 'POST', { day: '2026-12-06', seconds: 120, pagesTurned: 4 });
+    await json(app, `/api/books/${bookId}/reading-time`, 'POST', { day: '2026-12-07', seconds: 300, pagesTurned: 10 });
+    const ack = await json<{ ok: boolean; totalBookSeconds: number }>(
+      app,
+      `/api/books/${bookId}/reading-time`,
+      'POST',
+      { day: '2026-12-08', seconds: 999, pagesTurned: 5 },
+    );
+    assert.equal(ack.ok, true);
+    assert.equal(ack.totalBookSeconds, 1020);
+
+    const stats = await json<ReadingStatsSummary>(app, '/api/reading/stats?days=14&today=2026-12-08');
+    assert.equal(stats.todaySeconds, 600);
+    assert.equal(stats.weekSeconds, 1020);
+    assert.equal(stats.totalSeconds, 1020);
+    assert.equal(stats.totalPagesTurned, 19);
+    assert.equal(stats.currentStreakDays, 3);
+    assert.equal(stats.longestStreakDays, 3);
+    assert.equal(stats.daily.length, 14);
+    assert.equal(stats.topBooks[0]?.bookId, bookId);
+
+    const statsNextDay = await json<ReadingStatsSummary>(app, '/api/reading/stats?days=14&today=2026-12-09');
+    assert.equal(statsNextDay.todaySeconds, 0);
+    assert.equal(statsNextDay.currentStreakDays, 3);
+  });
+});
+
+test('Annotation tags normalize, filter, export to Markdown, and power review queue', async () => {
+  await isolated(async app => {
+    const epubJob = await upload(app, 'notes.epub', makeSampleEpub(false));
+    assert.equal(epubJob.status, 'ready');
+    const bookId = epubJob.bookId!;
+    await json<LibraryBook>(app, `/api/books/${bookId}`, 'PATCH', { published: true });
+
+    const a1 = await json<Annotation>(app, `/api/books/${bookId}/annotations`, 'POST', {
+      page: 1,
+      rects: [{ x: 0, y: 0, w: 1, h: 0.04 }],
+      quote: '群星在静默中运转。',
+      note: '开篇意象',
+      color: 'gold',
+      tags: ['#宇宙学', ' 哲学 ', '宇宙学', 'Philosophy'],
+    });
+    assert.deepEqual(a1.tags, ['宇宙学', '哲学', 'philosophy']);
+
+    const a2 = await json<Annotation>(app, `/api/books/${bookId}/annotations`, 'POST', {
+      page: 2,
+      rects: [{ x: 0, y: 0, w: 1, h: 0.04 }],
+      quote: '观测者改变了测量结果。',
+      note: '',
+      color: 'cyan',
+      tags: ['量子'],
+    });
+
+    const filtered = await json<AnnotationSearchResult>(app, `/api/annotations?tag=${encodeURIComponent('宇宙学')}`);
+    assert.equal(filtered.items.length, 1);
+    assert.equal(filtered.items[0].id, a1.id);
+    assert.ok(filtered.availableTags.some(t => t.tag === '宇宙学' && t.count === 1));
+
+    const mdResp = await fetch(`${app.base}/api/notes/export?tag=${encodeURIComponent('宇宙学')}`);
+    assert.equal(mdResp.status, 200);
+    const md = await mdResp.text();
+    assert.match(md, /群星在静默中运转/u);
+    assert.doesNotMatch(md, /观测者改变了测量结果/u);
+    assert.match(md, /`#宇宙学`/u);
+
+    const utcToday = new Date().toISOString().slice(0, 10);
+    const review1 = await json<AnnotationReviewResult>(app, `/api/annotations/review?limit=1&today=${utcToday}`);
+    assert.equal(review1.items.length, 1);
+    assert.equal(review1.totalMatching, 2);
+    assert.equal(review1.reviewedToday, 0);
+
+    const reviewed = await json<Annotation>(app, `/api/books/${bookId}/annotations/${a1.id}/review`, 'POST', {});
+    assert.ok(reviewed.reviewedAt);
+
+    const review2 = await json<AnnotationReviewResult>(app, `/api/annotations/review?limit=1&today=${utcToday}`);
+    assert.equal(review2.items[0]?.id, a2.id);
+    assert.equal(review2.reviewedToday, 1);
   });
 });

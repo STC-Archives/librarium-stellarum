@@ -15,9 +15,13 @@ import type {
   ImportPage,
   LibraryBook,
   LibraryMetadata,
+  ReadingDailyEntry,
   ReadingLayout,
   ReadingState,
   ReadingStateUpdate,
+  ReadingStatsSummary,
+  ReadingTopBook,
+  TagCount,
 } from '../library-contract.ts';
 
 type SqlRow = Record<string, string | number | bigint | null | Uint8Array>;
@@ -129,6 +133,64 @@ function importFromRow(row: SqlRow): ImportJob {
 function escapeLike(value: string): string {
   return value.replaceAll('\\', '\\\\').replaceAll('%', '\\%').replaceAll('_', '\\_');
 }
+export function normalizeTags(raw: unknown): string[] {
+  if (!Array.isArray(raw)) return [];
+  const seen = new Set<string>();
+  const out: string[] = [];
+  for (const item of raw) {
+    if (typeof item !== 'string') continue;
+    const cleaned = item
+      .replaceAll('\0', '')
+      .trim()
+      .replace(/^#+/u, '')
+      .replace(/\s+/gu, ' ')
+      .trim()
+      .toLowerCase()
+      .slice(0, 24);
+    if (!cleaned || seen.has(cleaned)) continue;
+    seen.add(cleaned);
+    out.push(cleaned);
+    if (out.length >= 8) break;
+  }
+  return out;
+}
+
+function parseTagsJson(raw: string): string[] {
+  try {
+    return normalizeTags(JSON.parse(raw));
+  } catch {
+    return [];
+  }
+}
+
+function shiftIsoDay(day: string, deltaDays: number): string {
+  const [y, m, d] = day.split('-').map(Number);
+  const dt = new Date(Date.UTC(y, (m || 1) - 1, (d || 1) + deltaDays));
+  return dt.toISOString().slice(0, 10);
+}
+
+function annotationHitFromRow(row: SqlRow): AnnotationHit {
+  const bookId = text(row, 'book_id');
+  const versionId = text(row, 'version_id');
+  const reviewed = row.reviewed_at === null || row.reviewed_at === undefined ? undefined : text(row, 'reviewed_at');
+  return {
+    id: text(row, 'id'),
+    bookId,
+    title: text(row, 'title'),
+    author: text(row, 'author'),
+    collection: text(row, 'collection'),
+    format: (text(row, 'format') === 'epub' ? 'epub' : 'pdf') as DocumentFormat,
+    coverUrl: `/api/books/${bookId}/cover?version=${versionId}`,
+    page: number(row, 'page'),
+    quote: text(row, 'quote'),
+    note: text(row, 'note'),
+    color: text(row, 'color') as AnnotationColor,
+    tags: parseTagsJson(text(row, 'tags_json')),
+    reviewedAt: reviewed || undefined,
+    createdAt: text(row, 'created_at'),
+    updatedAt: text(row, 'updated_at'),
+  };
+}
 
 export class LibraryStore {
   readonly #db: DatabaseSync;
@@ -229,11 +291,28 @@ export class LibraryStore {
         content,
         tokenize = 'trigram'
       );
+      CREATE TABLE IF NOT EXISTS reading_daily (
+        day TEXT NOT NULL,
+        book_id TEXT NOT NULL REFERENCES books(id) ON DELETE CASCADE,
+        seconds INTEGER NOT NULL DEFAULT 0 CHECK (seconds >= 0),
+        pages_turned INTEGER NOT NULL DEFAULT 0 CHECK (pages_turned >= 0),
+        updated_at TEXT NOT NULL,
+        PRIMARY KEY (day, book_id)
+      ) STRICT;
+      CREATE INDEX IF NOT EXISTS reading_daily_book ON reading_daily(book_id, day DESC);
+      CREATE INDEX IF NOT EXISTS reading_daily_day ON reading_daily(day DESC);
     `);
     // Migrate pre-EPUB databases cleanly by adding versions.format if missing.
     const versionCols = (this.#db.prepare('PRAGMA table_info(versions)').all() as SqlRow[]).map(row => text(row, 'name'));
     if (!versionCols.includes('format')) {
       this.#db.exec("ALTER TABLE versions ADD COLUMN format TEXT NOT NULL DEFAULT 'pdf' CHECK (format IN ('pdf', 'epub'))");
+    }
+    const annCols = (this.#db.prepare('PRAGMA table_info(annotations)').all() as SqlRow[]).map(row => text(row, 'name'));
+    if (!annCols.includes('tags_json')) {
+      this.#db.exec("ALTER TABLE annotations ADD COLUMN tags_json TEXT NOT NULL DEFAULT '[]'");
+    }
+    if (!annCols.includes('reviewed_at')) {
+      this.#db.exec('ALTER TABLE annotations ADD COLUMN reviewed_at TEXT');
     }
   }
 
@@ -612,7 +691,7 @@ export class LibraryStore {
 
   listAnnotations(bookId: string): Annotation[] {
     return (this.#prepare(`
-      SELECT id, book_id, page, rects_json, quote, note, color, created_at, updated_at
+      SELECT id, book_id, page, rects_json, quote, note, color, tags_json, reviewed_at, created_at, updated_at
       FROM annotations WHERE book_id = ? ORDER BY page ASC, created_at ASC`).all(bookId) as SqlRow[])
       .map(row => ({
         id: text(row, 'id'),
@@ -622,6 +701,8 @@ export class LibraryStore {
         quote: text(row, 'quote'),
         note: text(row, 'note'),
         color: text(row, 'color') as AnnotationColor,
+        tags: parseTagsJson(text(row, 'tags_json')),
+        reviewedAt: row.reviewed_at === null || row.reviewed_at === undefined ? undefined : text(row, 'reviewed_at'),
         createdAt: text(row, 'created_at'),
         updatedAt: text(row, 'updated_at'),
       }));
@@ -630,25 +711,27 @@ export class LibraryStore {
   createAnnotation(bookId: string, input: Required<AnnotationCreate>): Annotation {
     const id = randomUUID();
     const now = new Date().toISOString();
+    const tags = normalizeTags(input.tags);
     this.#prepare(`
-      INSERT INTO annotations (id, book_id, page, rects_json, quote, note, color, created_at, updated_at)
-      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`)
-      .run(id, bookId, input.page, JSON.stringify(input.rects), input.quote, input.note, input.color, now, now);
+      INSERT INTO annotations (id, book_id, page, rects_json, quote, note, color, tags_json, created_at, updated_at)
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`)
+      .run(id, bookId, input.page, JSON.stringify(input.rects), input.quote, input.note, input.color, JSON.stringify(tags), now, now);
     return {
       id, bookId, page: input.page, rects: input.rects,
       quote: input.quote, note: input.note, color: input.color,
-      createdAt: now, updatedAt: now,
+      tags, createdAt: now, updatedAt: now,
     };
   }
 
-  updateAnnotation(bookId: string, annotationId: string, patch: { note?: string; color?: AnnotationColor }): Annotation | undefined {
+  updateAnnotation(bookId: string, annotationId: string, patch: { note?: string; color?: AnnotationColor; tags?: string[] }): Annotation | undefined {
     const row = this.#prepare('SELECT * FROM annotations WHERE id = ? AND book_id = ?').get(annotationId, bookId) as SqlRow | undefined;
     if (row === undefined) return undefined;
     const note = patch.note ?? text(row, 'note');
     const color = patch.color ?? (text(row, 'color') as AnnotationColor);
+    const tags = patch.tags !== undefined ? normalizeTags(patch.tags) : parseTagsJson(text(row, 'tags_json'));
     const now = new Date().toISOString();
-    this.#prepare('UPDATE annotations SET note = ?, color = ?, updated_at = ? WHERE id = ? AND book_id = ?')
-      .run(note, color, now, annotationId, bookId);
+    this.#prepare('UPDATE annotations SET note = ?, color = ?, tags_json = ?, updated_at = ? WHERE id = ? AND book_id = ?')
+      .run(note, color, JSON.stringify(tags), now, annotationId, bookId);
     return {
       id: annotationId,
       bookId,
@@ -657,8 +740,30 @@ export class LibraryStore {
       quote: text(row, 'quote'),
       note,
       color,
+      tags,
+      reviewedAt: row.reviewed_at === null || row.reviewed_at === undefined ? undefined : text(row, 'reviewed_at'),
       createdAt: text(row, 'created_at'),
       updatedAt: now,
+    };
+  }
+
+  markAnnotationReviewed(bookId: string, annotationId: string): Annotation | undefined {
+    const row = this.#prepare('SELECT * FROM annotations WHERE id = ? AND book_id = ?').get(annotationId, bookId) as SqlRow | undefined;
+    if (row === undefined) return undefined;
+    const now = new Date().toISOString();
+    this.#prepare('UPDATE annotations SET reviewed_at = ? WHERE id = ? AND book_id = ?').run(now, annotationId, bookId);
+    return {
+      id: annotationId,
+      bookId,
+      page: number(row, 'page'),
+      rects: JSON.parse(text(row, 'rects_json')) as HighlightRect[],
+      quote: text(row, 'quote'),
+      note: text(row, 'note'),
+      color: text(row, 'color') as AnnotationColor,
+      tags: parseTagsJson(text(row, 'tags_json')),
+      reviewedAt: now,
+      createdAt: text(row, 'created_at'),
+      updatedAt: text(row, 'updated_at'),
     };
   }
 
@@ -792,6 +897,7 @@ export class LibraryStore {
     q: string;
     color: string;
     collection: string;
+    tag?: string;
     publishedOnly: boolean;
     limit: number;
   }): AnnotationHit[] {
@@ -811,36 +917,211 @@ export class LibraryStore {
       clauses.push(`(a.quote LIKE ? ESCAPE '\\' OR a.note LIKE ? ESCAPE '\\' OR b.title LIKE ? ESCAPE '\\')`);
       params.push(pattern, pattern, pattern);
     }
+    const normalizedTag = options.tag ? normalizeTags([options.tag])[0] ?? '' : '';
+    if (normalizedTag !== '') {
+      clauses.push(`a.tags_json LIKE ? ESCAPE '\\'`);
+      params.push(`%"${escapeLike(normalizedTag)}"%`);
+    }
     const where = clauses.length > 0 ? `WHERE ${clauses.join(' AND ')}` : '';
     const rows = this.#prepare(`
-      SELECT a.id, a.book_id, a.page, a.quote, a.note, a.color, a.created_at, a.updated_at,
+      SELECT a.id, a.book_id, a.page, a.quote, a.note, a.color, a.tags_json, a.reviewed_at, a.created_at, a.updated_at,
              b.title, b.author, b.collection, v.id AS version_id, v.format
         FROM annotations a
         JOIN books b ON b.id = a.book_id
         JOIN versions v ON v.id = b.current_version_id
         ${where}
-       ORDER BY a.updated_at DESC, a.created_at DESC
-       LIMIT ?`).all(...params, options.limit) as SqlRow[];
+      ORDER BY a.updated_at DESC, a.created_at DESC
+      LIMIT ?`).all(...params, options.limit) as SqlRow[];
 
-    return rows.map(row => {
+    const hits = rows.map(annotationHitFromRow);
+    return normalizedTag !== '' ? hits.filter(hit => hit.tags.includes(normalizedTag)) : hits;
+  }
+
+  listAnnotationTags(publishedOnly: boolean): TagCount[] {
+    const where = publishedOnly ? 'WHERE b.published = 1' : '';
+    const rows = this.#prepare(`
+      SELECT a.tags_json
+        FROM annotations a
+        JOIN books b ON b.id = a.book_id
+        ${where}`).all() as SqlRow[];
+    const counts = new Map<string, number>();
+    for (const row of rows) {
+      for (const tag of parseTagsJson(text(row, 'tags_json'))) {
+        counts.set(tag, (counts.get(tag) ?? 0) + 1);
+      }
+    }
+    return [...counts.entries()]
+      .map(([tag, count]) => ({ tag, count }))
+      .sort((a, b) => (b.count - a.count) || a.tag.localeCompare(b.tag));
+  }
+
+  reviewAnnotations(options: {
+    limit: number;
+    tag?: string;
+    excludeIds?: string[];
+    today: string;
+  }): { items: AnnotationHit[]; totalMatching: number; reviewedToday: number } {
+    const clauses: string[] = ['b.published = 1'];
+    const params: Array<string | number> = [];
+    const normalizedTag = options.tag ? normalizeTags([options.tag])[0] ?? '' : '';
+    if (normalizedTag !== '') {
+      clauses.push(`a.tags_json LIKE ? ESCAPE '\\'`);
+      params.push(`%"${escapeLike(normalizedTag)}"%`);
+    }
+    const rows = this.#prepare(`
+      SELECT a.id, a.book_id, a.page, a.quote, a.note, a.color, a.tags_json, a.reviewed_at, a.created_at, a.updated_at,
+             b.title, b.author, b.collection, v.id AS version_id, v.format
+        FROM annotations a
+        JOIN books b ON b.id = a.book_id
+        JOIN versions v ON v.id = b.current_version_id
+       WHERE ${clauses.join(' AND ')}
+       ORDER BY CASE WHEN a.reviewed_at IS NULL THEN 0 ELSE 1 END ASC,
+                a.reviewed_at ASC,
+                a.created_at DESC`).all(...params) as SqlRow[];
+
+    const excludeSet = new Set(options.excludeIds ?? []);
+    const allMatching = rows
+      .map(annotationHitFromRow)
+      .filter(hit => normalizedTag === '' || hit.tags.includes(normalizedTag));
+    const reviewedToday = allMatching.filter(hit => hit.reviewedAt?.startsWith(options.today)).length;
+    const poolSource = allMatching.filter(hit => !excludeSet.has(hit.id));
+    const candidates = (poolSource.length > 0 ? poolSource : allMatching).slice(0, options.limit * 4);
+    const unreviewed = candidates.filter(hit => !hit.reviewedAt);
+    const reviewed = candidates.filter(hit => Boolean(hit.reviewedAt));
+    for (const bucket of [unreviewed, reviewed]) {
+      for (let i = bucket.length - 1; i > 0; i--) {
+        const j = Math.floor(Math.random() * (i + 1));
+        [bucket[i], bucket[j]] = [bucket[j], bucket[i]];
+      }
+    }
+    return {
+      items: [...unreviewed, ...reviewed].slice(0, options.limit),
+      totalMatching: allMatching.length,
+      reviewedToday,
+    };
+  }
+
+  recordReadingTime(bookId: string, day: string, seconds: number, pagesTurned: number): number {
+    const now = new Date().toISOString();
+    this.#prepare(`
+      INSERT INTO reading_daily (day, book_id, seconds, pages_turned, updated_at)
+      VALUES (?, ?, ?, ?, ?)
+      ON CONFLICT(day, book_id) DO UPDATE SET
+        seconds = seconds + excluded.seconds,
+        pages_turned = pages_turned + excluded.pages_turned,
+        updated_at = excluded.updated_at`)
+      .run(day, bookId, seconds, pagesTurned, now);
+    const row = this.#prepare('SELECT COALESCE(SUM(seconds), 0) AS total FROM reading_daily WHERE book_id = ?').get(bookId) as SqlRow;
+    return number(row, 'total');
+  }
+
+  readingStats(days: number, today: string): ReadingStatsSummary {
+    const startDay = shiftIsoDay(today, -(days - 1));
+    const weekStart = shiftIsoDay(today, -6);
+
+    const dailyRows = this.#prepare(`
+      SELECT day, SUM(seconds) AS seconds, SUM(pages_turned) AS pages_turned
+        FROM reading_daily
+       WHERE day >= ? AND day <= ?
+       GROUP BY day
+       ORDER BY day ASC`).all(startDay, today) as SqlRow[];
+    const dailyMap = new Map<string, { seconds: number; pagesTurned: number }>();
+    for (const row of dailyRows) {
+      dailyMap.set(text(row, 'day'), {
+        seconds: number(row, 'seconds'),
+        pagesTurned: number(row, 'pages_turned'),
+      });
+    }
+    const daily: ReadingDailyEntry[] = [];
+    for (let i = 0; i < days; i++) {
+      const day = shiftIsoDay(startDay, i);
+      const entry = dailyMap.get(day);
+      daily.push({ day, seconds: entry?.seconds ?? 0, pagesTurned: entry?.pagesTurned ?? 0 });
+    }
+
+    const totalsRow = this.#prepare(`
+      SELECT COALESCE(SUM(seconds), 0) AS total_seconds,
+             COALESCE(SUM(pages_turned), 0) AS total_pages
+        FROM reading_daily`).get() as SqlRow;
+
+    const allDays = (this.#prepare(`
+      SELECT day FROM reading_daily GROUP BY day HAVING SUM(seconds) > 0 ORDER BY day ASC`).all() as SqlRow[])
+      .map(row => text(row, 'day'));
+    const daySet = new Set(allDays);
+
+    let currentStreakDays = 0;
+    let cursor = daySet.has(today) ? today : shiftIsoDay(today, -1);
+    while (daySet.has(cursor)) {
+      currentStreakDays += 1;
+      cursor = shiftIsoDay(cursor, -1);
+    }
+
+    let longestStreakDays = 0;
+    let run = 0;
+    let prevDay = '';
+    for (const day of allDays) {
+      if (prevDay && shiftIsoDay(prevDay, 1) === day) run += 1;
+      else run = 1;
+      if (run > longestStreakDays) longestStreakDays = run;
+      prevDay = day;
+    }
+
+    const bookCounts = this.#prepare(`
+      SELECT
+        SUM(CASE WHEN rs.page >= v.page_count AND v.page_count > 0 THEN 1 ELSE 0 END) AS finished_books,
+        SUM(CASE WHEN rs.page >= 1 AND rs.page < v.page_count THEN 1 ELSE 0 END) AS active_books
+      FROM books b
+      JOIN versions v ON v.id = b.current_version_id
+      JOIN reading_state rs ON rs.book_id = b.id
+      WHERE b.published = 1`).get() as SqlRow;
+
+    const topRows = this.#prepare(`
+      SELECT rd.book_id, SUM(rd.seconds) AS total_seconds, MAX(rd.day) AS last_day,
+             b.title, b.author, v.id AS version_id, v.format, v.page_count,
+             rs.page AS reading_page
+        FROM reading_daily rd
+        JOIN books b ON b.id = rd.book_id
+        JOIN versions v ON v.id = b.current_version_id
+        LEFT JOIN reading_state rs ON rs.book_id = b.id
+       WHERE b.published = 1
+       GROUP BY rd.book_id
+       ORDER BY total_seconds DESC, last_day DESC
+       LIMIT 8`).all() as SqlRow[];
+
+    const topBooks: ReadingTopBook[] = topRows.map(row => {
       const bookId = text(row, 'book_id');
       const versionId = text(row, 'version_id');
       return {
-        id: text(row, 'id'),
         bookId,
         title: text(row, 'title'),
         author: text(row, 'author'),
-        collection: text(row, 'collection'),
         format: (text(row, 'format') === 'epub' ? 'epub' : 'pdf') as DocumentFormat,
         coverUrl: `/api/books/${bookId}/cover?version=${versionId}`,
-        page: number(row, 'page'),
-        quote: text(row, 'quote'),
-        note: text(row, 'note'),
-        color: text(row, 'color') as AnnotationColor,
-        createdAt: text(row, 'created_at'),
-        updatedAt: text(row, 'updated_at'),
+        totalSeconds: number(row, 'total_seconds'),
+        lastReadDay: text(row, 'last_day'),
+        currentPage: row.reading_page === null || row.reading_page === undefined ? undefined : number(row, 'reading_page'),
+        pageCount: number(row, 'page_count'),
       };
     });
+
+    let weekSeconds = 0;
+    for (const entry of daily) {
+      if (entry.day >= weekStart && entry.day <= today) weekSeconds += entry.seconds;
+    }
+
+    return {
+      today,
+      todaySeconds: dailyMap.get(today)?.seconds ?? 0,
+      weekSeconds,
+      totalSeconds: number(totalsRow, 'total_seconds'),
+      totalPagesTurned: number(totalsRow, 'total_pages'),
+      currentStreakDays,
+      longestStreakDays,
+      activeBooks: number(bookCounts, 'active_books'),
+      finishedBooks: number(bookCounts, 'finished_books'),
+      daily,
+      topBooks,
+    };
   }
 
   listBooksWithNotes(bookId?: string): Array<{

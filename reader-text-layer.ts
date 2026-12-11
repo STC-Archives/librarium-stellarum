@@ -208,10 +208,11 @@ function paintHighlights(layer: HTMLElement, pageNumber: number, annotations: An
 /**
  * Clean 2D PDF study surface with official PDF.js v6 transparent TextLayer and persistent highlight overlays.
  */
-export function createCleanPdfView(container: HTMLElement, { onCreateAnnotation, onUpdateAnnotation, onDeleteAnnotation }: {
-  onCreateAnnotation: (draft: SelectionDraft, color: AnnotationColor, note: string) => Promise<void>;
-  onUpdateAnnotation?: (id: string, note: string) => Promise<void>;
+export function createCleanPdfView(container: HTMLElement, { onCreateAnnotation, onUpdateAnnotation, onDeleteAnnotation, getSuggestedTags }: {
+  onCreateAnnotation: (draft: SelectionDraft, color: AnnotationColor, note: string, tags: string[]) => Promise<void>;
+  onUpdateAnnotation?: (id: string, note: string, tags?: string[]) => Promise<void>;
   onDeleteAnnotation?: (id: string) => Promise<void>;
+  getSuggestedTags?: () => string[];
 }) {
   const scroll = document.createElement('div');
   scroll.className = 'clean-pdf-scroll';
@@ -227,13 +228,14 @@ export function createCleanPdfView(container: HTMLElement, { onCreateAnnotation,
         title: '添加高亮与批注',
         quote: draft.quote,
         color: 'gold',
+        suggestedTags: getSuggestedTags?.(),
         allowColorChange: true,
       }).then(res => {
-        if (res?.action === 'save') void onCreateAnnotation(draft, res.color, res.note);
+        if (res?.action === 'save') void onCreateAnnotation(draft, res.color, res.note, res.tags);
       });
       return;
     }
-    void onCreateAnnotation(draft, action, '');
+    void onCreateAnnotation(draft, action, '', []);
   });
   const annPopover = createHighlightActionPopover(
     container,
@@ -243,10 +245,12 @@ export function createCleanPdfView(container: HTMLElement, { onCreateAnnotation,
         quote: item.quote,
         note: item.note ?? '',
         color: item.color,
+        tags: item.tags ?? [],
+        suggestedTags: getSuggestedTags?.(),
         allowColorChange: false,
         allowDelete: true,
       }).then(res => {
-        if (res?.action === 'save') void onUpdateAnnotation?.(item.id, res.note);
+        if (res?.action === 'save') void onUpdateAnnotation?.(item.id, res.note, res.tags);
         else if (res?.action === 'delete') void onDeleteAnnotation?.(item.id);
       });
     },
@@ -364,10 +368,11 @@ export function createCleanPdfView(container: HTMLElement, { onCreateAnnotation,
  * 3D Mode projected TextLayer overlay: aligns official PDF.js v6 TextLayer & highlights
  * directly onto stationary 3D book leaves while letting empty margins pass through to 3D drag-turn.
  */
-export function create3DTextOverlay(container: HTMLElement, { onCreateAnnotation, onUpdateAnnotation, onDeleteAnnotation, getPdfium, onForwardPointerDown, onScannedPage }: {
-  onCreateAnnotation: (draft: SelectionDraft, color: AnnotationColor, note: string) => Promise<void>;
-  onUpdateAnnotation?: (id: string, note: string) => Promise<void>;
+export function create3DTextOverlay(container: HTMLElement, { onCreateAnnotation, onUpdateAnnotation, onDeleteAnnotation, getSuggestedTags, getPdfium, onForwardPointerDown, onScannedPage }: {
+  onCreateAnnotation: (draft: SelectionDraft, color: AnnotationColor, note: string, tags: string[]) => Promise<void>;
+  onUpdateAnnotation?: (id: string, note: string, tags?: string[]) => Promise<void>;
   onDeleteAnnotation?: (id: string) => Promise<void>;
+  getSuggestedTags?: () => string[];
   getPdfium: () => PdfiumTextEngine | null;
   onForwardPointerDown?: (event: PointerEvent) => void;
   onScannedPage?: (pageNumber: number) => void;
@@ -398,13 +403,14 @@ export function create3DTextOverlay(container: HTMLElement, { onCreateAnnotation
         title: '添加高亮与批注',
         quote: draft.quote,
         color: 'gold',
+        suggestedTags: getSuggestedTags?.(),
         allowColorChange: true,
       }).then(res => {
-        if (res?.action === 'save') void onCreateAnnotation(draft, res.color, res.note);
+        if (res?.action === 'save') void onCreateAnnotation(draft, res.color, res.note, res.tags);
       });
       return;
     }
-    void onCreateAnnotation(draft, action, '');
+    void onCreateAnnotation(draft, action, '', []);
   });
   const annPopover = createHighlightActionPopover(
     container,
@@ -414,10 +420,12 @@ export function create3DTextOverlay(container: HTMLElement, { onCreateAnnotation
         quote: item.quote,
         note: item.note ?? '',
         color: item.color,
+        tags: item.tags ?? [],
+        suggestedTags: getSuggestedTags?.(),
         allowColorChange: false,
         allowDelete: true,
       }).then(res => {
-        if (res?.action === 'save') void onUpdateAnnotation?.(item.id, res.note);
+        if (res?.action === 'save') void onUpdateAnnotation?.(item.id, res.note, res.tags);
         else if (res?.action === 'delete') void onDeleteAnnotation?.(item.id);
       });
     },

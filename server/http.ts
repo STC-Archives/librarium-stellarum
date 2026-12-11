@@ -489,7 +489,11 @@ export async function createLibraryServer(options: {
     if (url.pathname === '/api/notes/export') {
       if (method !== 'GET') return sendMethodNotAllowed(response, ['GET']);
       const bookId = url.searchParams.get('bookId');
-      const md = library.exportNotesMarkdown(bookId && bookId.trim() !== '' ? bookId.trim() : undefined);
+      const tag = url.searchParams.get('tag') ?? '';
+      const md = library.exportNotesMarkdown(
+        bookId && bookId.trim() !== '' ? bookId.trim() : undefined,
+        tag.trim() !== '' ? tag.trim() : undefined,
+      );
       const raw = Buffer.from(md, 'utf8');
       const encoding = raw.byteLength >= COMPRESS_MIN_BYTES ? negotiateEncoding(request) : 'identity';
       const body = encoding === 'identity' ? raw : await compressBuffer(raw, encoding);
@@ -503,6 +507,13 @@ export async function createLibraryServer(options: {
       if (encoding !== 'identity') headers['Content-Encoding'] = encoding;
       response.writeHead(200, headers);
       response.end(body);
+      return;
+    }
+    if (url.pathname === '/api/reading/stats') {
+      if (method !== 'GET') return sendMethodNotAllowed(response, ['GET']);
+      const days = positiveInteger(url.searchParams.get('days'), 84, 365);
+      const today = url.searchParams.get('today') ?? undefined;
+      await sendJson(request, response, 200, library.getReadingStats(days, today));
       return;
     }
     if (url.pathname === '/api/books') {
@@ -524,14 +535,25 @@ export async function createLibraryServer(options: {
       await sendJson(request, response, 200, library.searchFullText(q, { published, collection, limit }));
       return;
     }
+    if (url.pathname === '/api/annotations/review') {
+      if (method !== 'GET') return sendMethodNotAllowed(response, ['GET']);
+      const limit = positiveInteger(url.searchParams.get('limit'), 5, 20);
+      const tag = url.searchParams.get('tag') ?? '';
+      const today = url.searchParams.get('today') ?? undefined;
+      const excludeParam = url.searchParams.get('exclude') ?? '';
+      const excludeIds = excludeParam.split(',').map(s => s.trim()).filter(Boolean).slice(0, 100);
+      await sendJson(request, response, 200, library.reviewAnnotations({ limit, tag, excludeIds, today }));
+      return;
+    }
     if (url.pathname === '/api/annotations') {
       if (method !== 'GET') return sendMethodNotAllowed(response, ['GET']);
       const q = url.searchParams.get('q') ?? '';
       const color = url.searchParams.get('color') ?? '';
       const collection = url.searchParams.get('collection') ?? '';
+      const tag = url.searchParams.get('tag') ?? '';
       const published = url.searchParams.get('published') === 'all' ? 'all' : 'true';
       const limit = positiveInteger(url.searchParams.get('limit'), 60, 120);
-      await sendJson(request, response, 200, library.searchAnnotations({ q, color, collection, published, limit }));
+      await sendJson(request, response, 200, library.searchAnnotations({ q, color, collection, tag, published, limit }));
       return;
     }
     if (url.pathname === '/api/imports') {
@@ -632,6 +654,12 @@ export async function createLibraryServer(options: {
       else sendMethodNotAllowed(response, ['GET', 'PUT']);
       return;
     }
+    const readingTimeMatch = /^\/api\/books\/([^/]+)\/reading-time$/u.exec(url.pathname);
+    if (readingTimeMatch !== null) {
+      if (method !== 'POST') return sendMethodNotAllowed(response, ['POST']);
+      await sendJson(request, response, 200, library.recordReadingTime(readingTimeMatch[1], await readJson(request)));
+      return;
+    }
     const bookmarksMatch = /^\/api\/books\/([^/]+)\/bookmarks$/u.exec(url.pathname);
     if (bookmarksMatch !== null) {
       if (method === 'GET') await sendJson(request, response, 200, library.listBookmarks(bookmarksMatch[1]));
@@ -663,6 +691,12 @@ export async function createLibraryServer(options: {
         response.writeHead(204, { 'Cache-Control': 'no-store' });
         response.end();
       } else sendMethodNotAllowed(response, ['PATCH', 'DELETE']);
+      return;
+    }
+    const annotationReviewMatch = /^\/api\/books\/([^/]+)\/annotations\/([^/]+)\/review$/u.exec(url.pathname);
+    if (annotationReviewMatch !== null) {
+      if (method !== 'POST') return sendMethodNotAllowed(response, ['POST']);
+      await sendJson(request, response, 200, library.markAnnotationReviewed(annotationReviewMatch[1], annotationReviewMatch[2]));
       return;
     }
     const searchMatch = /^\/api\/books\/([^/]+)\/search$/u.exec(url.pathname);

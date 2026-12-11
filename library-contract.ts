@@ -143,6 +143,8 @@ export type Annotation = {
   quote: string;
   note: string;
   color: AnnotationColor;
+  tags: string[];
+  reviewedAt?: string;
   createdAt: string;
   updatedAt: string;
 };
@@ -152,12 +154,18 @@ export type AnnotationCreate = {
   quote: string;
   note?: string;
   color?: AnnotationColor;
+  tags?: string[];
 };
 export type AnnotationUpdate = {
   note?: string;
   color?: AnnotationColor;
+  tags?: string[];
 };
 
+export type TagCount = {
+  tag: string;
+  count: number;
+};
 export type FullTextHit = {
   bookId: string;
   title: string;
@@ -184,13 +192,65 @@ export type AnnotationHit = {
   quote: string;
   note: string;
   color: AnnotationColor;
+  tags: string[];
+  reviewedAt?: string;
   createdAt: string;
   updatedAt: string;
 };
 export type AnnotationSearchResult = {
   items: AnnotationHit[];
+  availableTags: TagCount[];
 };
 
+export type AnnotationReviewResult = {
+  items: AnnotationHit[];
+  totalMatching: number;
+  reviewedToday: number;
+};
+
+export type ReadingTimeReport = {
+  day: string;
+  seconds: number;
+  pagesTurned?: number;
+};
+
+export type ReadingTimeAck = {
+  ok: true;
+  day: string;
+  totalBookSeconds: number;
+};
+
+export type ReadingDailyEntry = {
+  day: string;
+  seconds: number;
+  pagesTurned: number;
+};
+
+export type ReadingTopBook = {
+  bookId: string;
+  title: string;
+  author: string;
+  format: DocumentFormat;
+  coverUrl: string;
+  totalSeconds: number;
+  lastReadDay: string;
+  currentPage?: number;
+  pageCount: number;
+};
+
+export type ReadingStatsSummary = {
+  today: string;
+  todaySeconds: number;
+  weekSeconds: number;
+  totalSeconds: number;
+  totalPagesTurned: number;
+  currentStreakDays: number;
+  longestStreakDays: number;
+  activeBooks: number;
+  finishedBooks: number;
+  daily: ReadingDailyEntry[];
+  topBooks: ReadingTopBook[];
+};
 export type StorageSummary = {
   activeBookCount: number;
   activeVersionCount: number;
