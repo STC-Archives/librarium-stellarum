@@ -156,7 +156,21 @@
         <strong id="music-title">Meditation Impromptu 01</strong>
         <label for="music-track">曲目<select id="music-track"><option value="0">Meditation Impromptu 01</option><option value="1">Meditation Impromptu 02</option></select></label>
         <div class="music-actions"><button id="music-play" type="button" aria-pressed="false">播放</button><button id="music-mute" type="button" aria-pressed="false">静音</button></div>
-        <label for="music-volume">音量<input id="music-volume" type="range" min="0" max="1" step="0.05" value="0.35" /></label>
+        <label for="music-volume">钢琴音量<input id="music-volume" type="range" min="0" max="1" step="0.05" value="0.35" /></label>
+        <div class="music-ambient" aria-label="环境白噪混音">
+          <div class="music-ambient-head">
+            <span>环境声景混音</span>
+            <div class="music-ambient-presets">
+              <button type="button" data-ambient-preset="night">雨夜</button>
+              <button type="button" data-ambient-preset="hearth">壁炉</button>
+              <button type="button" data-ambient-preset="cosmos">深空</button>
+              <button type="button" data-ambient-preset="off">清零</button>
+            </div>
+          </div>
+          <label>细雨<input id="ambient-rain" type="range" min="0" max="1" step="0.05" value="0" /></label>
+          <label>壁炉<input id="ambient-hearth" type="range" min="0" max="1" step="0.05" value="0" /></label>
+          <label>星穹<input id="ambient-cosmos" type="range" min="0" max="1" step="0.05" value="0" /></label>
+        </div>
         <p id="music-status" role="status" aria-live="polite">不会自动播放；两首曲目按顺序循环。</p>
         <p class="music-credit">“Meditation Impromptu” · Kevin MacLeod · <a href="music/RIGHTS.md" target="_blank" rel="noopener">CC BY 4.0 / 权利记录 ↗</a></p>
         <audio id="music-audio" preload="none"></audio>

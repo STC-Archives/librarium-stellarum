@@ -397,7 +397,7 @@ export function createFpsController({
   }
   function onKeyDown(event: KeyboardEvent) {
     if (blocked()) return;
-    if ((event.target as Element | null)?.closest?.('input,select,textarea,button,a')) return;
+    if ((event.target as Element | null)?.closest?.('input,select,textarea')) return;
     if (seat) {
       if (event.code === 'KeyE' || event.code === 'Escape' || event.code === 'Space' || event.code === 'KeyW' || event.code === 'KeyS') {
         event.preventDefault();

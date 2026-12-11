@@ -1,5 +1,5 @@
 import { $ } from './dom';
-
+import { createAmbientMixer, type AmbientTrackId } from './spatial-audio';
 const MUSIC_TRACKS = [
   { title: 'Meditation Impromptu 01', file: 'meditation-01.mp3' },
   { title: 'Meditation Impromptu 02', file: 'meditation-02.mp3' },
@@ -17,6 +17,26 @@ export function installMusicPlayer() {
   const savedVolume = Number(getPreference('stellar-library:music-volume', '0.35'));
   audio.volume = Number.isFinite(savedVolume) ? Math.min(1, Math.max(0, savedVolume)) : 0.35;
   audio.muted = getPreference('stellar-library:music-muted', 'false') === 'true';
+  const ambient = createAmbientMixer();
+  ambient.setMuted(audio.muted);
+  const ambientInputs: Record<AmbientTrackId, HTMLInputElement | null> = {
+    rain: document.querySelector<HTMLInputElement>('#ambient-rain'),
+    hearth: document.querySelector<HTMLInputElement>('#ambient-hearth'),
+    cosmos: document.querySelector<HTMLInputElement>('#ambient-cosmos'),
+  };
+  const AMBIENT_PRESETS: Record<'night' | 'hearth' | 'cosmos' | 'off', Record<AmbientTrackId, number>> = {
+    night: { rain: 0.45, hearth: 0, cosmos: 0.2 },
+    hearth: { rain: 0.15, hearth: 0.55, cosmos: 0 },
+    cosmos: { rain: 0, hearth: 0, cosmos: 0.5 },
+    off: { rain: 0, hearth: 0, cosmos: 0 },
+  };
+  function applyAmbient(levels: Record<AmbientTrackId, number>) {
+    for (const id of ['rain', 'hearth', 'cosmos'] as const) {
+      const input = ambientInputs[id];
+      if (input) input.value = String(levels[id]);
+      ambient.setTrack(id, levels[id]);
+    }
+  }
   volume.value = String(audio.volume);
 
   function setStatus(state: string, message: string) {
@@ -70,12 +90,30 @@ export function installMusicPlayer() {
     else { ++playRequest; resumeAfterVisibility = false; audio.pause(); setStatus('paused', `已暂停 ${MUSIC_TRACKS[selected].title}。`); }
   });
   mute.addEventListener('click', () => {
-    audio.muted = !audio.muted; savePreference('stellar-library:music-muted', String(audio.muted)); syncButtons();
+    audio.muted = !audio.muted;
+    ambient.setMuted(audio.muted);
+    savePreference('stellar-library:music-muted', String(audio.muted));
+    syncButtons();
   });
   volume.addEventListener('input', () => {
     audio.volume = Number(volume.value); savePreference('stellar-library:music-volume', volume.value);
   });
   track.addEventListener('change', () => chooseTrack(Number(track.value), !audio.paused && loaded >= 0));
+  for (const id of ['rain', 'hearth', 'cosmos'] as const) {
+    const input = ambientInputs[id];
+    input?.addEventListener('input', () => {
+      ambient.setTrack(id, Number(input.value));
+    });
+  }
+  for (const btn of panel.querySelectorAll<HTMLButtonElement>('[data-ambient-preset]')) {
+    btn.addEventListener('click', () => {
+      const key = btn.dataset.ambientPreset as 'night' | 'hearth' | 'cosmos' | 'off';
+      if (key in AMBIENT_PRESETS) {
+        applyAmbient(AMBIENT_PRESETS[key]);
+        setStatus(key === 'off' ? 'idle' : 'playing', key === 'off' ? '已关闭环境白噪。' : `已启用环境声景预设（${btn.textContent}）。`);
+      }
+    });
+  }
   audio.addEventListener('play', () => {
     setStatus('playing', `正在播放 ${MUSIC_TRACKS[selected].title}；曲库将顺序循环。`); syncButtons();
   });

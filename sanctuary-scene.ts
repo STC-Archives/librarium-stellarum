@@ -23,7 +23,9 @@ export type InteractableKind =
   | { kind: 'seat'; seat: SeatAnchor; label: string; floor: FloorIndex; deskBook?: LibraryBook }
   | { kind: 'elevator-call'; floor: FloorIndex; label: string }
   | { kind: 'elevator-floor'; targetFloor: FloorIndex; label: string }
-  | { kind: 'kiosk'; label: string; floor: FloorIndex };
+  | { kind: 'kiosk'; label: string; floor: FloorIndex }
+  | { kind: 'astrolabe'; label: string; floor: FloorIndex }
+  | { kind: 'stargaze'; seat: SeatAnchor; label: string; floor: FloorIndex };
 export type AmbiencePreset = 'night' | 'hearth' | 'cosmos';
 
 type DeskBookEntry = {
@@ -1016,6 +1018,16 @@ export function createSanctuaryScene({ renderer }: { renderer: THREE.WebGLRender
   plinthCove.rotation.x = Math.PI / 2;
   plinthCove.position.y = 0.025;
   scene.add(plinthCove);
+  // Interactive plinth trigger for pulsing the central astrolabe armillary rings
+  const astrolabeHit = new THREE.Mesh(new THREE.CylinderGeometry(4.05, 4.1, 1.65, 24), matCollider);
+  astrolabeHit.position.set(0, 0.85, 0);
+  astrolabeHit.userData.interactable = {
+    kind: 'astrolabe',
+    floor: 0,
+    label: '拨动中央浑天仪星环 (E / 点击)',
+  } satisfies InteractableKind;
+  scene.add(astrolabeHit);
+  interactableMeshes.push(astrolabeHit);
 
   const starGroup = new THREE.Group();
   starGroup.position.set(0, 8.6, 0);
@@ -1073,6 +1085,62 @@ export function createSanctuaryScene({ renderer }: { renderer: THREE.WebGLRender
     starGroup.add(orbit);
     orbitalRings.push(orbit);
   }
+  let astrolabeBoost = 0;
+  let astrolabeExtraAngle = 0;
+  function pulseAstrolabe() {
+    astrolabeBoost = Math.min(4.8, astrolabeBoost + 2.6);
+  }
+
+  // 3F Brass Observatory Telescope aimed at the ringed gas giant outside the dome
+  const telescopeY = FLOORS[2].y;
+  const telescopeGroup = new THREE.Group();
+  telescopeGroup.position.set(6.8, telescopeY, -10.8);
+  const planetLookWorld = new THREE.Vector3(78, 52, -135);
+  const tripodCollar = new THREE.Mesh(new THREE.CylinderGeometry(0.16, 0.22, 0.14, 16), matBrass);
+  tripodCollar.position.y = 1.18;
+  telescopeGroup.add(tripodCollar);
+  for (let leg = 0; leg < 3; leg++) {
+    const a = (leg / 3) * TAU + 0.35;
+    const legMesh = new THREE.Mesh(new THREE.CylinderGeometry(0.028, 0.042, 1.32, 10), matCharcoal);
+    legMesh.position.set(Math.cos(a) * 0.28, 0.6, Math.sin(a) * 0.28);
+    legMesh.rotation.z = Math.cos(a) * 0.34;
+    legMesh.rotation.x = -Math.sin(a) * 0.34;
+    telescopeGroup.add(legMesh);
+  }
+  const tubePivot = new THREE.Group();
+  tubePivot.position.set(0, 1.38, 0);
+  const tubeDir = planetLookWorld.clone().sub(new THREE.Vector3(6.8, telescopeY + 1.38, -10.8)).normalize();
+  tubePivot.quaternion.setFromUnitVectors(new THREE.Vector3(0, 1, 0), tubeDir);
+  const mainTube = new THREE.Mesh(new THREE.CylinderGeometry(0.115, 0.075, 1.68, 20), matBrass);
+  tubePivot.add(mainTube);
+  const dewShield = new THREE.Mesh(new THREE.CylinderGeometry(0.132, 0.12, 0.28, 20), matTitanium);
+  dewShield.position.y = 0.88;
+  tubePivot.add(dewShield);
+  const lensGlow = new THREE.Mesh(new THREE.CylinderGeometry(0.105, 0.105, 0.02, 16), matCyanLed);
+  lensGlow.position.y = 1.01;
+  tubePivot.add(lensGlow);
+  const eyepiece = new THREE.Mesh(new THREE.CylinderGeometry(0.036, 0.045, 0.24, 12), matCharcoal);
+  eyepiece.position.y = -0.92;
+  tubePivot.add(eyepiece);
+  telescopeGroup.add(tubePivot);
+  scene.add(telescopeGroup);
+
+  const telescopeHit = new THREE.Mesh(new THREE.CylinderGeometry(0.85, 0.85, 1.9, 12), matCollider);
+  telescopeHit.position.set(6.8, telescopeY + 0.95, -10.8);
+  const gazeEye = new THREE.Vector3(6.8, telescopeY + 1.45, -10.8).addScaledVector(tubeDir, -0.95);
+  telescopeHit.userData.interactable = {
+    kind: 'stargaze',
+    floor: 2,
+    label: '通过黄铜望远镜观测星环巨行星 (E / 点击)',
+    seat: {
+      id: '3f-brass-telescope',
+      label: '3F 黄铜天文望远镜 · 凝望星环巨行星',
+      eye: gazeEye,
+      look: planetLookWorld.clone(),
+    },
+  } satisfies InteractableKind;
+  scene.add(telescopeHit);
+  interactableMeshes.push(telescopeHit);
 
   // Deep space starfield & ringed gas giant outside 3F panoramic dome
   let seed = 9182;
@@ -2042,12 +2110,21 @@ export function createSanctuaryScene({ renderer }: { renderer: THREE.WebGLRender
       chunk.spineInstanced.instanceMatrix.needsUpdate = true;
     }
 
+    if (astrolabeBoost > 0.01 && dt > 0) {
+      astrolabeExtraAngle += astrolabeBoost * dt;
+      astrolabeBoost *= Math.exp(-dt * 1.15);
+      if (astrolabeBoost < 0.01) astrolabeBoost = 0;
+      const baseCore = currentAmbience === 'cosmos' ? 72 : currentAmbience === 'hearth' ? 62 : 58;
+      coreGlowLight.intensity = baseCore + astrolabeBoost * 16;
+      dirty = true;
+    }
+
     if (!paused && dt > 0) {
       time += dt;
       starCoreMat.uniforms.time.value = time;
       hologramMat.uniforms.time.value = time;
       orbitalRings.forEach((orbit, i) => {
-        orbit.rotation.y = i * 0.8 + time * (0.06 + i * 0.03);
+        orbit.rotation.y = i * 0.8 + time * (0.06 + i * 0.03) + astrolabeExtraAngle * (0.75 + i * 0.35);
       });
       starField.rotation.y = time * 0.004;
       planet.rotation.y = time * 0.012;
@@ -2075,6 +2152,7 @@ export function createSanctuaryScene({ renderer }: { renderer: THREE.WebGLRender
     populateLibraryBooks,
     getBookLocation(bookId: string) { return bookSlotMap.get(bookId) ?? null; },
     setAmbience,
+    pulseAstrolabe,
     setWarm,
     setShadowsEnabled,
     update,

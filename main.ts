@@ -25,6 +25,7 @@ declare global {
       teleport: (x: number, y: number, z: number, yaw?: number, pitch?: number) => void;
       callElevator: (floor: FloorIndex) => void;
       openLibrary: () => Promise<void>;
+      pulseAstrolabe: () => void;
     };
   }
 }
@@ -166,6 +167,10 @@ function start() {
     },
     onStandUp: () => {
       seatHud.hidden = true;
+      if (camera.fov !== 62 && !reader?.active && !epubReader?.reading3d) {
+        camera.fov = 62;
+        camera.updateProjectionMatrix();
+      }
       sfx.playSoftClick();
     },
   });
@@ -356,6 +361,24 @@ function start() {
     if (item.kind === 'kiosk') {
       sfx.playSoftClick();
       await openLibrary();
+      return;
+    }
+    if (item.kind === 'astrolabe') {
+      world.pulseAstrolabe();
+      sfx.playAstrolabeChime();
+      announce(`中央浑天仪星环加速运转 · 当前馆藏 ${libraryBooksCache.length} 册`);
+      invalidate();
+      return;
+    }
+    if (item.kind === 'stargaze') {
+      fps.sitAt(item.seat);
+      camera.fov = 34;
+      camera.updateProjectionMatrix();
+      seatHudLabel.textContent = item.seat.label;
+      seatHud.hidden = false;
+      sfx.playAstrolabeChime();
+      announce('已进入 3F 穹顶望远镜凝望模式，按 Esc 或点击起身离开');
+      invalidate();
     }
   }
 
@@ -523,6 +546,8 @@ function start() {
       { id: 'radar', group: '界面', title: radar.visible ? '隐藏楼层平面雷达' : '显示楼层平面雷达', subtitle: '右下角建筑平面与朝向指示 (M)', keywords: 'radar minimap map', run: () => setRadarVisible(!radar.visible) },
       { id: 'perf', group: '监测', title: perfHudVisible ? '关闭实时性能监测' : '开启实时性能监测', subtitle: '显示 FPS / Draw Calls / Triangles (P)', keywords: 'perf stats fps telemetry', run: () => setPerfHudVisible(!perfHudVisible) },
       { id: 'keys', group: '帮助', title: '查看快捷键指南', subtitle: '漫游、电梯与双阅读器按键速查 (?)', keywords: 'help shortcuts keys', run: () => { if (!shortcutsDialog.open) shortcutsDialog.showModal(); } },
+      { id: 'astrolabe', group: '地标', title: '拨动中央浑天仪星环', subtitle: '赋予黄铜星环瞬态角动量与共鸣钟声', keywords: 'astrolabe ring spin 浑天仪 星环', run: () => { world.pulseAstrolabe(); sfx.playAstrolabeChime(); announce('中央浑天仪星环加速运转'); invalidate(); } },
+      { id: 'telescope', group: '地标', title: '前往 3F 黄铜观星望远镜', subtitle: '传送至 3F 东北观星位近距离观测星环巨行星', keywords: 'telescope stargaze planet 望远镜 观星', run: () => { fps.teleportTo(5.6, FLOORS[2].y, -9.2, -0.58, 0.16); sfx.playSoftClick(); } },
     );
     return cmds;
   }
@@ -695,6 +720,7 @@ function start() {
     teleport: (x, y, z, yaw, pitch) => { fps.teleportTo(x, y, z, yaw, pitch); invalidate(); },
     callElevator: floor => { world.callElevator(floor); invalidate(); },
     openLibrary: () => openLibrary(),
+    pulseAstrolabe: () => { world.pulseAstrolabe(); invalidate(); },
   };
 
   let ready = false;

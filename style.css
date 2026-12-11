@@ -475,6 +475,31 @@ button:focus-visible, a:focus-visible, canvas:focus-visible, select:focus-visibl
 .music-actions { display: flex; gap: 8px; margin: 12px 0; }
 .music-actions button { flex: 1; min-height: 38px; border: 1px solid #8bcac544; border-radius: 5px; background: #17323b; color: #ddece7; }
 .music-actions button:hover, .music-actions button[aria-pressed="true"] { border-color: var(--cyan); color: var(--cyan); }
+.music-ambient {
+  margin: 12px 0 8px;
+  padding-top: 10px;
+  border-top: 1px solid rgba(145, 233, 223, 0.18);
+}
+.music-ambient-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  margin-bottom: 6px;
+  font-size: 11px;
+  color: #b7d2cf;
+}
+.music-ambient-presets { display: flex; gap: 4px; flex-wrap: wrap; }
+.music-ambient-presets button {
+  min-height: 24px;
+  padding: 0 7px;
+  border-radius: 4px;
+  border: 1px solid rgba(145, 233, 223, 0.25);
+  background: #10252e;
+  color: #cfe4e1;
+  font-size: 10px;
+}
+.music-ambient-presets button:hover { border-color: var(--gold); color: var(--gold); }
 #music-volume { width: 100%; accent-color: var(--cyan); }
 #music-status { min-height: 2.2em; margin: 10px 0 6px; color: #b9cdca; font-size: 10px; line-height: 1.5; }
 .music-credit { margin: 0; padding-top: 8px; border-top: 1px solid var(--line); color: #859c9f; font-size: 9px; line-height: 1.5; }
