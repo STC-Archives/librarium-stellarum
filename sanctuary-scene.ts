@@ -3,6 +3,9 @@ import { addReadingFurniture, BENCHES } from './reading-furniture';
 import { floorLighting } from './floor-lighting';
 import { addArcade, addCompass, addVestibule } from './sanctuary-arcade';
 import { createStaticInstances } from './static-instances';
+import { createOrrery } from './sanctuary-orrery';
+import { createTelescope } from './observatory-telescope';
+import { createSanctuarySky } from './sanctuary-sky';
 import { RoomEnvironment } from 'three/addons/environments/RoomEnvironment.js';
 import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js';
 import {
@@ -246,7 +249,7 @@ function buildMergedGltfBatches(
 export function createSanctuaryScene({ renderer }: { renderer: THREE.WebGLRenderer }) {
   const scene = new THREE.Scene();
   scene.background = new THREE.Color('#04080e');
-  scene.fog = new THREE.FogExp2('#050a10', 0.0028);
+  scene.fog = new THREE.FogExp2('#050a10', 0.009);
 
   const resources = new Set<{ dispose(): void }>();
   const colliderMeshes: THREE.Mesh[] = [];
@@ -295,7 +298,7 @@ export function createSanctuaryScene({ renderer }: { renderer: THREE.WebGLRender
         nightEnv = loaded.texture;
         if (currentAmbience !== 'hearth') {
           scene.environment = nightEnv;
-          scene.environmentIntensity = currentAmbience === 'cosmos' ? 0.56 : 0.80;
+          scene.environmentIntensity = currentAmbience === 'cosmos' ? 0.19 : 0.34;
           onAssetReady?.();
         }
       } else if (!scene.environment) {
@@ -468,9 +471,9 @@ export function createSanctuaryScene({ renderer }: { renderer: THREE.WebGLRender
   }
 
   // Lighting: crisp high-clarity architectural lighting (tight physical decay, zero indoor floodlight haze)
-  const hemi = new THREE.HemisphereLight('#a8d0ee', '#182028', 0.58);
+  const hemi = new THREE.HemisphereLight();
   scene.add(hemi);
-  const keyLight = new THREE.DirectionalLight('#f4f7fc', 3.25);
+  const keyLight = new THREE.DirectionalLight();
   keyLight.position.set(16, 36, 14);
   keyLight.castShadow = true;
   // Only the static shell and furniture cast shadows. Re-bake after each new
@@ -494,7 +497,7 @@ export function createSanctuaryScene({ renderer }: { renderer: THREE.WebGLRender
   scene.add(warmAtriumLight);
 
   const coreGlowLight = new THREE.PointLight('#5ce0dc', 58, 30, 2.0);
-  coreGlowLight.position.set(0, 10.6, 0);
+  coreGlowLight.position.set(0, 6.92, 0);
   scene.add(coreGlowLight);
   // =========================================================================
   // 1. ARCHITECTURAL SHELL: 3 CONNECTED FLOORS + LOW-CEILING ENTRY VESTIBULE
@@ -988,62 +991,8 @@ export function createSanctuaryScene({ renderer }: { renderer: THREE.WebGLRender
   scene.add(astrolabeHit);
   interactableMeshes.push(astrolabeHit);
 
-  const starGroup = new THREE.Group();
-  starGroup.position.set(0, 8.6, 0);
-  scene.add(starGroup);
-
-  // Custom Nebula Core Shader (eliminates harsh specular hotspots from point lights)
-  const starCoreMat = new THREE.ShaderMaterial({
-    uniforms: { time: { value: 0 }, cDeep: { value: new THREE.Color('#091c2a') }, cGlow: { value: new THREE.Color('#5ee2dc') }, cGold: { value: new THREE.Color('#e6b468') } },
-    vertexShader: `varying vec3 vN; varying vec3 vView; varying vec3 vPos;
-      void main(){ vec4 mv = modelViewMatrix * vec4(position,1.0); vView = normalize(-mv.xyz); vN = normalize(normalMatrix * normal); vPos = position; gl_Position = projectionMatrix * mv; }`,
-    fragmentShader: `uniform float time; uniform vec3 cDeep; uniform vec3 cGlow; uniform vec3 cGold; varying vec3 vN; varying vec3 vView; varying vec3 vPos;
-      void main(){
-        float ndotv = clamp(dot(normalize(vN), normalize(vView)), 0.0, 1.0);
-        float fres = pow(1.0 - ndotv, 2.8);
-        float lat = smoothstep(0.978, 0.996, abs(sin(vPos.y * 5.5)));
-        float lon = smoothstep(0.982, 0.997, abs(sin(atan(vPos.z, vPos.x) * 6.0 + time * 0.12)));
-        float grid = max(lat, lon) * 0.65;
-        float swirl = 0.5 + 0.5 * sin(vPos.y * 3.2 - time * 0.45 + sin(vPos.x * 2.5) * 1.4);
-        vec3 col = mix(cDeep, cGlow, swirl * 0.36 + fres * 0.78) + cGold * grid;
-        gl_FragColor = vec4(col, 1.0);
-      }`,
-  });
-  const hologramMat = new THREE.ShaderMaterial({
-    uniforms: { time: { value: 0 }, color: { value: new THREE.Color('#7be8e2') } },
-    vertexShader: `varying vec3 vNormal; varying vec3 vView; varying vec3 vPos;
-      void main(){ vec4 mv = modelViewMatrix * vec4(position,1.0); vView = -mv.xyz; vNormal = normalize(normalMatrix * normal); vPos = position; gl_Position = projectionMatrix * mv; }`,
-    fragmentShader: `uniform float time; uniform vec3 color; varying vec3 vNormal; varying vec3 vView; varying vec3 vPos;
-      void main(){
-        float rim = pow(1.0 - abs(dot(normalize(vNormal), normalize(vView))), 2.6);
-        float scan = pow(0.5 + 0.5 * sin(vPos.y * 12.0 - time * 1.4), 16.0);
-        gl_FragColor = vec4(color * (0.32 + rim * 1.65 + scan * 0.42), 0.06 + rim * 0.42 + scan * 0.06);
-      }`,
-    transparent: true,
-    depthWrite: false,
-    blending: THREE.AdditiveBlending,
-  });
-  starGroup.add(new THREE.Mesh(new THREE.SphereGeometry(2.08, 48, 32), starCoreMat));
-  starGroup.add(new THREE.Mesh(new THREE.SphereGeometry(2.32, 40, 28), hologramMat));
-
-  const orbitalRings: THREE.Group[] = [];
-  for (let i = 0; i < 4; i++) {
-    const orbit = new THREE.Group();
-    orbit.rotation.set(0.35 + i * 0.62, i * 0.78, i * 0.44);
-    const radius = 2.85 + i * 0.52;
-    const isCyan = i === 1;
-    const torus = new THREE.Mesh(new THREE.TorusGeometry(radius, isCyan ? 0.024 : 0.042, 10, 96, isCyan ? TAU * 0.85 : TAU), isCyan ? matCyanLed : matBrass);
-    torus.rotation.x = Math.PI / 2;
-    orbit.add(torus);
-    // Astrolabe node spheres along each brass armillary ring
-    if (!isCyan) {
-      const node = new THREE.Mesh(new THREE.SphereGeometry(0.11, 16, 12), matBrass);
-      node.position.set(radius, 0, 0);
-      orbit.add(node);
-    }
-    starGroup.add(orbit);
-    orbitalRings.push(orbit);
-  }
+  const orrery = createOrrery(scene, matBrass, matTitanium, matCyanLed);
+  resources.add(orrery);
   let astrolabeBoost = 0;
   let astrolabeExtraAngle = 0;
   function pulseAstrolabe() {
@@ -1052,41 +1001,17 @@ export function createSanctuaryScene({ renderer }: { renderer: THREE.WebGLRender
 
   // 3F Brass Observatory Telescope aimed at the ringed gas giant outside the dome
   const telescopeY = FLOORS[2].y;
-  const telescopeGroup = new THREE.Group();
-  telescopeGroup.position.set(6.8, telescopeY, -10.8);
   const planetLookWorld = new THREE.Vector3(78, 52, -135);
-  const tripodCollar = new THREE.Mesh(new THREE.CylinderGeometry(0.16, 0.22, 0.14, 16), matBrass);
-  tripodCollar.position.y = 1.18;
-  telescopeGroup.add(tripodCollar);
-  for (let leg = 0; leg < 3; leg++) {
-    const a = (leg / 3) * TAU + 0.35;
-    const legMesh = new THREE.Mesh(new THREE.CylinderGeometry(0.028, 0.042, 1.32, 10), matCharcoal);
-    legMesh.position.set(Math.cos(a) * 0.28, 0.6, Math.sin(a) * 0.28);
-    legMesh.rotation.z = Math.cos(a) * 0.34;
-    legMesh.rotation.x = -Math.sin(a) * 0.34;
-    telescopeGroup.add(legMesh);
-  }
-  const tubePivot = new THREE.Group();
-  tubePivot.position.set(0, 1.38, 0);
-  const tubeDir = planetLookWorld.clone().sub(new THREE.Vector3(6.8, telescopeY + 1.38, -10.8)).normalize();
-  tubePivot.quaternion.setFromUnitVectors(new THREE.Vector3(0, 1, 0), tubeDir);
-  const mainTube = new THREE.Mesh(new THREE.CylinderGeometry(0.115, 0.075, 1.68, 20), matBrass);
-  tubePivot.add(mainTube);
-  const dewShield = new THREE.Mesh(new THREE.CylinderGeometry(0.132, 0.12, 0.28, 20), matTitanium);
-  dewShield.position.y = 0.88;
-  tubePivot.add(dewShield);
-  const lensGlow = new THREE.Mesh(new THREE.CylinderGeometry(0.105, 0.105, 0.02, 16), matCyanLed);
-  lensGlow.position.y = 1.01;
-  tubePivot.add(lensGlow);
-  const eyepiece = new THREE.Mesh(new THREE.CylinderGeometry(0.036, 0.045, 0.24, 12), matCharcoal);
-  eyepiece.position.y = -0.92;
-  tubePivot.add(eyepiece);
-  telescopeGroup.add(tubePivot);
+  const pivot = new THREE.Vector3(6.8, telescopeY + 1.38, -10.8);
+  const tubeDir = planetLookWorld.clone().sub(pivot).normalize();
+  const telescopeGroup = createTelescope({ brass: matBrass, dark: matTitanium, wood: matWalnut, glass: matGlass }, tubeDir);
+  telescopeGroup.position.set(pivot.x, telescopeY, pivot.z);
   scene.add(telescopeGroup);
+  pushColliderBox(0.74, 1.2, 0.74, new THREE.Matrix4().makeTranslation(pivot.x, telescopeY + 0.6, pivot.z));
 
   const telescopeHit = new THREE.Mesh(new THREE.CylinderGeometry(0.85, 0.85, 1.9, 12), matCollider);
   telescopeHit.position.set(6.8, telescopeY + 0.95, -10.8);
-  const gazeEye = new THREE.Vector3(6.8, telescopeY + 1.45, -10.8).addScaledVector(tubeDir, -0.95);
+  const gazeEye = pivot.clone().addScaledVector(tubeDir, -1.1);
   telescopeHit.userData.interactable = {
     kind: 'stargaze',
     floor: 2,
@@ -1101,57 +1026,10 @@ export function createSanctuaryScene({ renderer }: { renderer: THREE.WebGLRender
   scene.add(telescopeHit);
   interactableMeshes.push(telescopeHit);
 
-  // Deep space starfield & ringed gas giant outside 3F panoramic dome
+  const sky = createSanctuarySky(scene, planetLookWorld);
+  resources.add(sky);
   let seed = 9182;
   const rand = () => { seed = (Math.imul(1664525, seed) + 1013904223) >>> 0; return seed / 4294967296; };
-  const starPts: number[] = [];
-  for (let i = 0; i < 2000; i++) {
-    const a = rand() * TAU;
-    const c = -0.15 + rand() * 1.15;
-    const r = 95 + rand() * 240;
-    const s = Math.sqrt(Math.max(0, 1 - c * c));
-    starPts.push(r * s * Math.sin(a), r * c, r * s * Math.cos(a));
-  }
-  const starFieldGeo = new THREE.BufferGeometry();
-  starFieldGeo.setAttribute('position', new THREE.Float32BufferAttribute(starPts, 3));
-  const starField = new THREE.Points(starFieldGeo, new THREE.PointsMaterial({ size: 0.45, color: '#cfe4f2', transparent: true, opacity: 0.88, depthWrite: false, fog: false }));
-  scene.add(starField);
-
-  const planetMat = new THREE.ShaderMaterial({
-    vertexShader: `varying vec3 vN; varying vec3 vL; varying vec3 vV;
-      void main(){ vec4 mv = modelViewMatrix * vec4(position,1.0); vV = normalize(-mv.xyz); vN = normalize(normalMatrix * normal); vL = position; gl_Position = projectionMatrix * mv; }`,
-    fragmentShader: `varying vec3 vN; varying vec3 vL; varying vec3 vV; void main(){
-      float sun = max(0.0, dot(normalize(vN), normalize(vec3(-0.85, 0.55, 0.45))));
-      float rim = pow(1.0 - max(0.0, dot(normalize(vN), normalize(vV))), 3.2);
-      float band = 0.85 + 0.15 * sin(vL.y * 0.48 + sin(vL.x * 0.18) * 1.5);
-      vec3 nightCol = vec3(0.02, 0.04, 0.07);
-      vec3 dayCol = mix(vec3(0.18, 0.34, 0.46), vec3(0.45, 0.58, 0.64), band);
-      vec3 c = mix(nightCol, dayCol, pow(sun, 1.45)) + vec3(0.32, 0.66, 0.84) * rim * (0.25 + 0.75 * sun);
-      gl_FragColor = vec4(c, 1.0);
-    }`,
-  });
-  const planetGroup = new THREE.Group();
-  planetGroup.position.set(78, 52, -135);
-  const planet = new THREE.Mesh(new THREE.SphereGeometry(22, 48, 32), planetMat);
-  planetGroup.add(planet);
-  const ringMat = new THREE.ShaderMaterial({
-    vertexShader: `varying vec2 vUv; void main(){ vUv = uv; gl_Position = projectionMatrix * modelViewMatrix * vec4(position,1.0); }`,
-    fragmentShader: `varying vec2 vUv; void main(){
-      float d = length(vUv - 0.5) * 2.0;
-      float mask = smoothstep(0.54, 0.58, d) * (1.0 - smoothstep(0.94, 0.99, d));
-      float gap = 1.0 - 0.65 * exp(-pow((d - 0.78) / 0.025, 2.0));
-      float stripes = 0.75 + 0.25 * sin(d * 55.0);
-      vec3 col = mix(vec3(0.35, 0.48, 0.58), vec3(0.72, 0.64, 0.52), stripes);
-      gl_FragColor = vec4(col, mask * gap * 0.48);
-    }`,
-    transparent: true,
-    depthWrite: false,
-    side: THREE.DoubleSide,
-  });
-  const planetRing = new THREE.Mesh(new THREE.RingGeometry(27, 46, 96), ringMat);
-  planetRing.rotation.set(Math.PI * 0.42, 0.25, 0.18);
-  planetGroup.add(planetRing);
-  scene.add(planetGroup);
 
   // Subtle floating dust motes in the central atrium light shaft
   const moteCount = 160;
@@ -1165,8 +1043,20 @@ export function createSanctuaryScene({ renderer }: { renderer: THREE.WebGLRender
   }
   const moteGeo = new THREE.BufferGeometry();
   moteGeo.setAttribute('position', new THREE.BufferAttribute(motePos, 3));
+  const moteSprite = document.createElement('canvas');
+  moteSprite.width = moteSprite.height = 32;
+  const moteCtx = moteSprite.getContext('2d')!;
+  const glow = moteCtx.createRadialGradient(16, 16, 0, 16, 16, 16);
+  glow.addColorStop(0, '#fff');
+  glow.addColorStop(.34, '#ffffff66');
+  glow.addColorStop(1, '#ffffff00');
+  moteCtx.fillStyle = glow;
+  moteCtx.fillRect(0, 0, 32, 32);
+  const moteMap = new THREE.CanvasTexture(moteSprite);
+  resources.add(moteMap);
   const moteMat = new THREE.PointsMaterial({
-    size: 0.065,
+    map: moteMap,
+    size: 0.055,
     color: '#e8d8b8',
     transparent: true,
     opacity: 0.42,
@@ -1910,65 +1800,79 @@ export function createSanctuaryScene({ renderer }: { renderer: THREE.WebGLRender
     return (hit.object.userData.interactable as InteractableKind | undefined) ?? null;
   }
 
+  const { lerp } = THREE.MathUtils;
+  const { background, fog } = scene;
+  const reducedMotion = matchMedia('(prefers-reduced-motion: reduce)');
+  const lighting = {
+    night: {
+      background: new THREE.Color('#04080e'), fog: new THREE.Color('#050a10'), env: .34, fallback: .45,
+      sky: new THREE.Color('#a8d0ee'), ground: new THREE.Color('#182028'), hemi: .43,
+      key: new THREE.Color('#bedaff'), sunlight: 2.32, atrium: 75,
+      glow: new THREE.Color('#5ce0dc'), core: 58, led: new THREE.Color('#4dd4ce'), star: new THREE.Color('#39dcfa'),
+    },
+    hearth: {
+      background: new THREE.Color('#090705'), fog: new THREE.Color('#0b0806'), env: .38, fallback: .45,
+      sky: new THREE.Color('#f4cfa8'), ground: new THREE.Color('#2c221b'), hemi: .62,
+      key: new THREE.Color('#ffdfb0'), sunlight: 2.35, atrium: 105,
+      glow: new THREE.Color('#f0be7a'), core: 62, led: new THREE.Color('#eab974'), star: new THREE.Color('#ffae62'),
+    },
+    cosmos: {
+      background: new THREE.Color('#02040a'), fog: new THREE.Color('#03060d'), env: .19, fallback: .32,
+      sky: new THREE.Color('#7aaee0'), ground: new THREE.Color('#0e141c'), hemi: .36,
+      key: new THREE.Color('#c6dcf6'), sunlight: 1.4, atrium: 92,
+      glow: new THREE.Color('#4ad8e8'), core: 72, led: new THREE.Color('#44d8e4'), star: new THREE.Color('#6c91ff'),
+    },
+  };
+  let baseCore = coreGlowLight.intensity;
+  let fadeRemaining = 0;
+
+  function blendAmbience(alpha: number, dt: number) {
+    const target = lighting[currentAmbience];
+    background.lerp(target.background, alpha);
+    fog.color.lerp(target.fog, alpha);
+    hemi.color.lerp(target.sky, alpha);
+    hemi.groundColor.lerp(target.ground, alpha);
+    hemi.intensity = lerp(hemi.intensity, target.hemi, alpha);
+    keyLight.color.lerp(target.key, alpha);
+    keyLight.intensity = lerp(keyLight.intensity, target.sunlight, alpha);
+    warmAtriumLight.intensity = lerp(warmAtriumLight.intensity, target.atrium, alpha);
+    coreGlowLight.color.lerp(target.glow, alpha);
+    baseCore = lerp(baseCore, target.core, alpha);
+    matCyanLed.emissive.lerp(target.led, alpha);
+    orrery.tint.lerp(target.star, alpha);
+    sky.setAmbience(currentAmbience, alpha);
+
+    // Three binds one environment at a time. Fade reflections down before
+    // switching maps, then bring them back up with the remaining light fade.
+    const hdr = currentAmbience === 'hearth' ? warmEnv ?? nightEnv : nightEnv;
+    const next = hdr ?? fallbackEnv?.texture;
+    if (next && scene.environment !== next) {
+      if (scene.environment && alpha < 1) {
+        scene.environmentIntensity = Math.max(0, scene.environmentIntensity - dt * 4);
+        if (scene.environmentIntensity > 0) return;
+      }
+      scene.environment = next;
+    }
+    scene.environmentIntensity = lerp(scene.environmentIntensity, hdr ? target.env : target.fallback, alpha);
+  }
+
+  blendAmbience(1, 0);
+
   function setAmbience(preset: AmbiencePreset) {
+    if (preset === currentAmbience) return;
     currentAmbience = preset;
-    const warm = preset === 'hearth';
-    if (warm && !warmEnv && !warmEnvLoading) {
+    fadeRemaining = .35;
+    if (preset === 'hearth' && !warmEnv && !warmEnvLoading) {
       warmEnvLoading = true;
       void assets.loadEnvironment('assets/env/stellar-warm.hdr').then(loaded => {
-        if (!loaded) return;
-        warmEnv = loaded.texture;
-        if (currentAmbience === 'hearth') {
-          scene.environment = warmEnv;
-          scene.environmentIntensity = 0.88;
-          onAssetReady?.();
-        }
+        if (sceneDisposed) return;
+        warmEnv = loaded?.texture ?? null;
+        if (currentAmbience !== 'hearth') return;
+        if (!warmEnv && !nightEnv) ensureFallbackEnv();
+        // A slow environment load may complete after the light fade.
+        fadeRemaining = Math.max(fadeRemaining, .22);
+        onAssetReady?.();
       });
-    }
-    const preferred = warm ? warmEnv : nightEnv;
-    scene.environment = preferred ?? (fallbackEnv ? fallbackEnv.texture : null);
-    if (preset === 'hearth') {
-      scene.background = new THREE.Color('#090705');
-      (scene.fog as THREE.FogExp2).color.set('#0b0806');
-      scene.environmentIntensity = preferred ? 0.88 : 0.60;
-      hemi.color.set('#f4cfa8');
-      hemi.groundColor.set('#2c221b');
-      hemi.intensity = 0.62;
-      keyLight.color.set('#ffdfb0');
-      keyLight.intensity = 3.1;
-      warmAtriumLight.intensity = 105;
-      coreGlowLight.color.set('#f0be7a');
-      coreGlowLight.intensity = 62;
-      matCyanLed.emissive.set('#eab974');
-      starField.material.opacity = 0.72;
-    } else if (preset === 'cosmos') {
-      scene.background = new THREE.Color('#02040a');
-      (scene.fog as THREE.FogExp2).color.set('#03060d');
-      scene.environmentIntensity = preferred ? 0.56 : 0.45;
-      hemi.color.set('#7aaee0');
-      hemi.groundColor.set('#0e141c');
-      hemi.intensity = 0.36;
-      keyLight.color.set('#c6dcf6');
-      keyLight.intensity = 2.25;
-      warmAtriumLight.intensity = 92;
-      coreGlowLight.color.set('#4ad8e8');
-      coreGlowLight.intensity = 72;
-      matCyanLed.emissive.set('#44d8e4');
-      starField.material.opacity = 1.0;
-    } else {
-      scene.background = new THREE.Color('#04080e');
-      (scene.fog as THREE.FogExp2).color.set('#050a10');
-      scene.environmentIntensity = preferred ? 0.80 : 0.60;
-      hemi.color.set('#a8d0ee');
-      hemi.groundColor.set('#182028');
-      hemi.intensity = 0.58;
-      keyLight.color.set('#f4f7fc');
-      keyLight.intensity = 3.25;
-      warmAtriumLight.intensity = 75;
-      coreGlowLight.color.set('#5ce0dc');
-      coreGlowLight.intensity = 58;
-      matCyanLed.emissive.set('#4dd4ce');
-      starField.material.opacity = 0.88;
     }
   }
 
@@ -2031,28 +1935,31 @@ export function createSanctuaryScene({ renderer }: { renderer: THREE.WebGLRender
       chunk.bodyInstanced.instanceMatrix.needsUpdate = true;
     }
 
-    if (astrolabeBoost > 0.01 && dt > 0) {
+    if (fadeRemaining > 0) {
+      // Ease out from the live values so changing targets mid-fade is continuous.
+      const left = paused || reducedMotion.matches ? 0 : Math.max(0, fadeRemaining - dt);
+      blendAmbience(1 - (left / fadeRemaining) ** 2, dt);
+      fadeRemaining = left;
+      dirty ||= left > 0;
+    }
+
+    const pulsing = astrolabeBoost > 0;
+    if (pulsing && dt > 0) {
       astrolabeExtraAngle += astrolabeBoost * dt;
       astrolabeBoost *= Math.exp(-dt * 1.15);
       if (astrolabeBoost < 0.01) astrolabeBoost = 0;
-      const baseCore = currentAmbience === 'cosmos' ? 72 : currentAmbience === 'hearth' ? 62 : 58;
-      coreGlowLight.intensity = baseCore + astrolabeBoost * 16;
       dirty = true;
     }
+    coreGlowLight.intensity = baseCore + astrolabeBoost * 16;
 
     if (!paused && dt > 0) {
       time += dt;
-      starCoreMat.uniforms.time.value = time;
-      hologramMat.uniforms.time.value = time;
-      orbitalRings.forEach((orbit, i) => {
-        orbit.rotation.y = i * 0.8 + time * (0.06 + i * 0.03) + astrolabeExtraAngle * (0.75 + i * 0.35);
-      });
-      starField.rotation.y = time * 0.004;
-      planet.rotation.y = time * 0.012;
+      sky.update(time);
       atriumMotes.rotation.y = time * 0.018;
       dirty = true;
     }
 
+    if (pulsing || !paused) orrery.update(time, astrolabeExtraAngle, astrolabeBoost);
     return dirty;
   }
 

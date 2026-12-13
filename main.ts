@@ -375,8 +375,6 @@ function start() {
     }
     if (item.kind === 'stargaze') {
       fps.sitAt(item.seat);
-      camera.fov = 34;
-      camera.updateProjectionMatrix();
       seatHudLabel.textContent = item.seat.label;
       seatHud.hidden = false;
       sfx.playAstrolabeChime();
@@ -569,7 +567,7 @@ function start() {
       { id: 'perf', group: '监测', title: perfHudVisible ? '关闭实时性能监测' : '开启实时性能监测', subtitle: '显示 FPS / Draw Calls / Triangles (P)', keywords: 'perf stats fps telemetry', run: () => setPerfHudVisible(!perfHudVisible) },
       { id: 'keys', group: '帮助', title: '查看快捷键指南', subtitle: '漫游、电梯与双阅读器按键速查 (?)', keywords: 'help shortcuts keys', run: () => { if (!shortcutsDialog.open) shortcutsDialog.showModal(); } },
       { id: 'astrolabe', group: '地标', title: '拨动中央浑天仪星环', subtitle: '赋予黄铜星环瞬态角动量与共鸣钟声', keywords: 'astrolabe ring spin 浑天仪 星环', run: () => { world.pulseAstrolabe(); sfx.playAstrolabeChime(); announce('中央浑天仪星环加速运转'); invalidate(); } },
-      { id: 'telescope', group: '地标', title: '前往 3F 黄铜观星望远镜', subtitle: '传送至 3F 东北观星位近距离观测星环巨行星', keywords: 'telescope stargaze planet 望远镜 观星', run: () => { fps.teleportTo(5.6, FLOORS[2].y, -9.2, -0.58, 0.16); sfx.playSoftClick(); } },
+      { id: 'telescope', group: '地标', title: '前往 3F 黄铜观星望远镜', subtitle: '传送至 3F 东北观星位近距离观测星环巨行星', keywords: 'telescope stargaze planet 望远镜 观星', run: () => { fps.teleportTo(5.6, FLOORS[2].y, -9.2, -0.64, -0.1); sfx.playSoftClick(); } },
     );
     return cmds;
   }
@@ -734,6 +732,7 @@ function start() {
       textures: renderer.info.memory.textures,
       geometries: renderer.info.memory.geometries,
       quality,
+      telescopeBlend: fps.telescopeBlend,
     }),
     teleport: (x, y, z, yaw, pitch) => { fps.teleportTo(x, y, z, yaw, pitch); invalidate(); },
     callElevator: floor => { world.callElevator(floor); invalidate(); },
@@ -756,8 +755,18 @@ function start() {
           world.setHighlightedBook(null);
         }
         elevatorHud.hidden = !world.getElevatorState().inside(fps.getPosition()) || uiBlockingFps();
+        // At the eyepiece draw only the celestial layer. Keep enough horizontal
+        // field of view for the full rings on narrow phones.
+        const gaze = fps.telescopeBlend;
+        const field = Math.max(34, THREE.MathUtils.radToDeg(2 * Math.atan(0.34 / camera.aspect)));
+        const fov = THREE.MathUtils.lerp(62, field, gaze);
+        if (camera.fov !== fov) {
+          camera.fov = fov;
+          camera.updateProjectionMatrix();
+        }
         updateReticleRaycast();
-        world.prepareView(camera);
+        if (gaze > 0.8) camera.layers.set(1);
+        else world.prepareView(camera);
         renderer.info.autoReset = false;
         renderer.info.reset();
         if (quality === 'performance') {
@@ -767,6 +776,7 @@ function start() {
           renderer.toneMapping = THREE.NoToneMapping;
           post.render(dt);
         }
+        camera.layers.set(0);
         lastFrameDraws = renderer.info.render.calls;
         lastFrameTriangles = renderer.info.render.triangles;
         renderer.info.autoReset = true;

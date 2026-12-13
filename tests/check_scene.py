@@ -3,6 +3,8 @@
 Run after building dist/:
   npm run typecheck && npm run build && npm test
 """
+from __future__ import annotations
+
 import io
 import json
 import os
@@ -228,6 +230,22 @@ def main() -> None:
                 page.evaluate('window.__sanctuary.teleport(-3.2, 5.4, 14.4, 2.92, 0.05)')
                 page.wait_for_timeout(300)
                 page.screenshot(path=str(OUT / 'sanctuary-2f-shelves.png'))
+
+                page.evaluate('window.__sanctuary.teleport(5.6, 10.8, -9.2, -0.64, -0.1)')
+                page.wait_for_function('window.__sanctuary.getState().hovered?.includes("望远镜")')
+                exterior = page.evaluate('window.__sanctuary.getState()')
+                page.keyboard.press('e')
+                page.wait_for_function('window.__sanctuary.getState().telescopeBlend === 1')
+                gaze = page.evaluate('window.__sanctuary.getState()')
+                check(gaze['fps']['seated'] and 0 < gaze['triangles'] < exterior['triangles'],
+                      '3F telescope enters an unobstructed sky view')
+                page.screenshot(path=str(OUT / 'sanctuary-3f-telescope.png'))
+                page.keyboard.press('Escape')
+                page.wait_for_function('window.__sanctuary.getState().hovered?.includes("望远镜")')
+                restored = page.evaluate('window.__sanctuary.getState()')
+                check(not restored['fps']['seated'] and restored['fps']['position'] == exterior['fps']['position']
+                      and restored['telescopeBlend'] == 0 and restored['triangles'] > gaze['triangles'],
+                      'Leaving the telescope restores the same position and the full gallery')
 
                 page.evaluate('window.__sanctuary.callElevator(2)')
                 page.wait_for_function('window.__sanctuary.getState().elevator.y > 10.5', timeout=15000)
