@@ -1,7 +1,7 @@
 import * as THREE from 'three';
 import { MeshBVH } from 'three-mesh-bvh';
 import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js';
-import { BUILDING, FLOORS, floorForY, type FloorIndex } from './architecture-layout';
+import { BUILDING, FLOORS, floorForY, type FloorIndex } from './architecture-layout.ts';
 
 export type SeatAnchor = {
   id: string;
@@ -66,7 +66,7 @@ export function createFpsController({
   invalidate: () => void;
   onFootstep?: (onStairs: boolean) => void;
   onFloorChange?: (floor: FloorIndex) => void;
-  onInteract?: () => void;
+  onInteract?: () => boolean;
   onCallElevatorFloor?: (floor: FloorIndex) => void;
   onStandUp?: () => void;
 }) {
@@ -189,7 +189,7 @@ export function createFpsController({
   }
 
   function teleportTo(x: number, y: number, z: number, nextYaw = yaw, nextPitch = 0) {
-    if (seat) standUp(false);
+    if (seat) standUp();
     playerPos.set(x, y, z);
     velocityY = 0;
     grounded = true;
@@ -239,17 +239,11 @@ export function createFpsController({
     lastElevatorY = elevator.y;
 
     if (seat) {
-      if (seatBlend < 1) {
-        seatBlend = Math.min(1, seatBlend + dt * 2.6);
-        syncCamera(0);
-        return true;
-      }
-      return false;
-    }
-
-    if (blocked()) {
-      keys.clear();
-      return false;
+      const transitioning = seatBlend < 1;
+      seatBlend = Math.min(1, seatBlend + dt * 2.6);
+      // The PDF reader borrows this camera and can reset its look target.
+      syncCamera(0);
+      return transitioning;
     }
 
     const inElevator = elevator.inside(playerPos);
@@ -257,6 +251,12 @@ export function createFpsController({
       playerPos.y += elevatorDeltaY;
       grounded = true;
       velocityY = 0;
+    }
+
+    // A menu blocks walking, but the cabin still carries its passengers.
+    if (blocked()) {
+      keys.clear();
+      if (!inElevator) return false;
     }
 
     // Horizontal movement relative to camera yaw
@@ -386,10 +386,11 @@ export function createFpsController({
     if (event.button !== 0) return;
     const wasClick = dragging && !pointerMoved && !blocked() && !seat;
     dragging = false;
+    if (wasClick && onInteract?.()) return;
     if (wasClick && document.pointerLockElement !== canvas) {
       // Request Pointer Lock on click-without-drag for seamless FPS roaming; drag still works without lock.
       try {
-        void canvas.requestPointerLock?.();
+        void canvas.requestPointerLock?.()?.catch(() => {});
       } catch {
         // Browsers may reject pointer lock in synthetic/headless environments; drag fallback stays active.
       }
@@ -448,6 +449,9 @@ export function createFpsController({
     clearInput() { keys.clear(); dragging = false; },
     getPosition: () => playerPos,
     get seated() { return seat !== null; },
+    get telescopeBlend() {
+      return seat?.id === '3f-brass-telescope' ? seatBlend * seatBlend * (3 - 2 * seatBlend) : 0;
+    },
     getState(): FpsStateSnapshot {
       const f = FLOORS[currentFloor];
       return {

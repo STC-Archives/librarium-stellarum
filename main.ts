@@ -117,7 +117,7 @@ function start() {
   const uiBlockingFps = () => anyReaderActive() || !!libraryPanel?.active || !!spotlight?.active || shortcutsDialog.open || !hudDrawer.hidden;
   const invalidate = () => loop?.invalidate();
 
-  world.setOnAssetReady(invalidate);
+  world.setOnAssetReady(() => { rayDirty = true; invalidate(); });
   world.setOnElevatorArrive(() => {
     sfx.playElevatorChime(true);
     invalidate();
@@ -157,7 +157,10 @@ function start() {
       announce(`抵达 ${FLOORS[floorIndex].label}`);
     },
     onInteract: () => {
-      if (hoveredInteractable) void activateInteractable(hoveredInteractable);
+      updateReticleRaycast();
+      if (!hoveredInteractable) return false;
+      void activateInteractable(hoveredInteractable);
+      return true;
     },
     onCallElevatorFloor: floorIndex => {
       sfx.playElevatorChime(false);
@@ -417,22 +420,23 @@ function start() {
   // Center-screen reticle raycast for nearby interactables
   const raycaster = new THREE.Raycaster();
   const centerNdc = new THREE.Vector2(0, 0);
-  let lastRayCheck = 0;
+  let rayDirty = true;
+  const previousView = new THREE.Matrix4();
 
-  function updateReticleRaycast(now: number) {
-    if (uiBlockingFps() || fps.seated) {
-      hoveredInteractable = null;
-      world.setHoveredSlot(null);
-      promptEl.hidden = true;
-      reticle.dataset.active = 'false';
-      return;
+  function updateReticleRaycast() {
+    const blocked = uiBlockingFps() || fps.seated;
+    // Raycaster reads matrixWorld before WebGLRenderer normally updates it.
+    camera.updateMatrixWorld();
+    if (!blocked && !rayDirty && previousView.equals(camera.matrixWorld) && !world.getElevatorState().moving) return;
+    previousView.copy(camera.matrixWorld);
+    rayDirty = blocked || world.getElevatorState().moving;
+    let data: InteractableKind | null = null;
+    if (!blocked) {
+      raycaster.setFromCamera(centerNdc, camera);
+      raycaster.far = 4.6;
+      data = world.pickInteractable(raycaster, camera.position);
     }
-    if (now - lastRayCheck < 55) return;
-    lastRayCheck = now;
-
-    raycaster.setFromCamera(centerNdc, camera);
-    raycaster.far = 4.6;
-    const data = world.pickInteractable(raycaster, camera.position);
+    if (data === hoveredInteractable) return;
     hoveredInteractable = data;
     if (data) {
       reticle.dataset.active = 'true';
@@ -730,15 +734,15 @@ function start() {
       const readingEpub3d = !!epubReader?.reading3d;
       let moving = false;
       if (!readingPdf3d && !readingEpub3d) {
-        moving = fps.update(dt) || moving;
         moving = world.update(dt, paused) || moving;
+        moving = fps.update(dt) || moving;
         moving = wayfinder.update(dt, fps.getPosition()) || moving;
         if (!wayfinder.getTarget() && !wayfinderBanner.hidden) {
           wayfinderBanner.hidden = true;
           world.setHighlightedBook(null);
         }
         elevatorHud.hidden = !world.getElevatorState().inside(fps.getPosition()) || uiBlockingFps();
-        updateReticleRaycast(performance.now());
+        updateReticleRaycast();
         renderer.info.autoReset = false;
         renderer.info.reset();
         if (quality === 'performance') {
