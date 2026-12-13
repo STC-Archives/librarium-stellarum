@@ -1,4 +1,7 @@
 import * as THREE from 'three';
+import { addReadingFurniture, BENCHES } from './reading-furniture';
+import { floorLighting } from './floor-lighting';
+import { addArcade, addCompass, addVestibule } from './sanctuary-arcade';
 import { createStaticInstances } from './static-instances';
 import { RoomEnvironment } from 'three/addons/environments/RoomEnvironment.js';
 import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js';
@@ -137,7 +140,7 @@ function buildFloorSlabGeometry(
  */
 function buildMergedGltfBatches(
   root: THREE.Object3D,
-  maps: Pick<ProceduralMaterialMaps, 'brassBump' | 'brushedMetalBump' | 'brushedMetalRoughness'>,
+  maps: ProceduralMaterialMaps,
   adjustMaterial?: (mat: THREE.MeshStandardMaterial, meshName: string) => void,
 ): MergedBatch[] {
   root.updateMatrixWorld(true);
@@ -165,14 +168,23 @@ function buildMergedGltfBatches(
     }
     adjustMaterial?.(stdMat, node.name);
     // Apply subtle procedural micro-surface detail to opaque non-textured GLTF metals & trims.
-    if (!stdMat.map && !stdMat.transparent && stdMat.emissiveIntensity < 0.2) {
-      if (stdMat.metalness > 0.6) {
+    if (!stdMat.map && !stdMat.transparent && stdMat.emissive.getHex() === 0) {
+      if (srcMat.name === 'Mat_WarmOak') {
+        stdMat.color.set('#a06541');
+        stdMat.map = maps.walnut;
+        stdMat.bumpMap = maps.walnut;
+        stdMat.bumpScale = 0.005;
+      } else if (srcMat.name === 'Mat_Upholstery') {
+        stdMat.bumpMap = maps.clothBump;
+        stdMat.bumpScale = 0.012;
+      } else if (stdMat.metalness > 0.6) {
         stdMat.bumpMap = maps.brassBump;
         stdMat.bumpScale = 0.008;
       } else if (stdMat.roughness < 0.72) {
         stdMat.bumpMap = maps.brushedMetalBump;
         stdMat.bumpScale = 0.006;
         stdMat.roughnessMap = maps.brushedMetalRoughness;
+        stdMat.roughness = 0.84;
       }
     }
     const key = [
@@ -195,12 +207,25 @@ function buildMergedGltfBatches(
       stdMat.dispose();
     }
 
-    const g = node.geometry.index ? node.geometry.toNonIndexed() : node.geometry.clone();
+    // Keep Blender's shared vertices when combining meshes of the same finish.
+    const g = node.geometry.clone();
+    if (!g.index) g.setIndex(Array.from({ length: g.attributes.position.count }, (_, i) => i));
     g.applyMatrix4(node.matrixWorld);
     if (!g.attributes.normal) g.computeVertexNormals();
     if (!g.attributes.uv) {
-      const count = g.attributes.position.count;
-      g.setAttribute('uv', new THREE.BufferAttribute(new Float32Array(count * 2), 2));
+      // Blender procedural modules omit UVs. Project onto the dominant face
+      // so both vertical timber ribs and horizontal decks have visible grain.
+      const { position, normal } = g.attributes;
+      const uv = new THREE.BufferAttribute(new Float32Array(position.count * 2), 2);
+      const vertical = node.name.includes('Rib') || node.name.includes('Slat');
+      for (let i = 0; i < position.count; i++) {
+        const x = position.getX(i), y = position.getY(i), z = position.getZ(i);
+        const nx = Math.abs(normal.getX(i)), ny = Math.abs(normal.getY(i)), nz = Math.abs(normal.getZ(i));
+        const u = nx > Math.max(ny, nz) ? z : x;
+        const v = ny > Math.max(nx, nz) ? z : y;
+        uv.setXY(i, (vertical ? v : u) * 0.5, vertical ? u : v);
+      }
+      g.setAttribute('uv', uv);
     }
     for (const attr of Object.keys(g.attributes)) {
       if (attr !== 'position' && attr !== 'normal' && attr !== 'uv') g.deleteAttribute(attr);
@@ -288,19 +313,19 @@ export function createSanctuaryScene({ renderer }: { renderer: THREE.WebGLRender
 
   // Architectural PBR Palette (calibrated roughness/metalness + subtle micro-bump maps)
   const matConcrete = new THREE.MeshStandardMaterial({
-    color: '#8ea0ae',
+    color: '#b0c0cf',
     map: maps.stoneColor,
     roughness: 0.72,
     metalness: 0.03,
     bumpMap: maps.stoneBump,
     bumpScale: 0.018,
     roughnessMap: maps.stoneRoughness,
-    envMapIntensity: 0.65,
+    envMapIntensity: 0.27,
   });
   const matTitanium = new THREE.MeshStandardMaterial({
-    color: '#9aaab8',
-    roughness: 0.44,
-    metalness: 0.42,
+    color: '#42576a',
+    roughness: 0.78,
+    metalness: 0.56,
     bumpMap: maps.brushedMetalBump,
     bumpScale: 0.01,
     roughnessMap: maps.brushedMetalRoughness,
@@ -317,37 +342,41 @@ export function createSanctuaryScene({ renderer }: { renderer: THREE.WebGLRender
     envMapIntensity: 0.7,
   });
   const matBrass = new THREE.MeshStandardMaterial({
-    color: '#d4aa6a',
+    color: '#f4af56',
     roughness: 0.24,
     metalness: 0.90,
     bumpMap: maps.brassBump,
     bumpScale: 0.008,
-    envMapIntensity: 1.35,
+    envMapIntensity: 1.15,
+  });
+  const matWalnut = new THREE.MeshStandardMaterial({
+    color: '#905537', map: maps.walnut, roughness: 0.52, metalness: 0.035,
+    bumpMap: maps.walnut, bumpScale: 0.006, envMapIntensity: 0.58,
   });
   const matGlass = new THREE.MeshStandardMaterial({
     color: '#98d2e0',
     roughness: 0.08,
     metalness: 0.14,
     transparent: true,
-    opacity: 0.16,
-    depthWrite: false,
-    side: THREE.DoubleSide,
-    envMapIntensity: 1.3,
-  });
-  const matPanoramaGlass = new THREE.MeshStandardMaterial({
-    color: '#92cce2',
-    roughness: 0.06,
-    metalness: 0.1,
-    transparent: true,
     opacity: 0.09,
     depthWrite: false,
     side: THREE.FrontSide,
-    envMapIntensity: 1.25,
+    envMapIntensity: 0.58,
+  });
+  const matPanoramaGlass = new THREE.MeshStandardMaterial({
+    color: '#447699',
+    roughness: 0.06,
+    metalness: 0.1,
+    transparent: true,
+    opacity: 0.033,
+    depthWrite: false,
+    side: THREE.FrontSide,
+    envMapIntensity: 0.5,
   });
   const matWarmLed = new THREE.MeshStandardMaterial({
-    color: '#ffe5be',
-    emissive: '#f0b264',
-    emissiveIntensity: 1.55,
+    color: '#e78d48',
+    emissive: '#ffad57',
+    emissiveIntensity: 3.2,
     roughness: 0.3,
   });
   const matCyanLed = new THREE.MeshStandardMaterial({
@@ -489,7 +518,11 @@ export function createSanctuaryScene({ renderer }: { renderer: THREE.WebGLRender
       BUILDING.slabThickness,
       openings,
     );
-    const slab = new THREE.Mesh(slabGeo, matConcrete);
+    const surface = matConcrete.clone();
+    surface.lightMap = floorLighting(slabGeo, floor);
+    surface.lightMapIntensity = 5.2;
+    resources.add(surface.lightMap);
+    const slab = new THREE.Mesh(slabGeo, surface);
     slab.position.y = floor.y;
     slab.castShadow = floor.index > 0;
     slab.receiveShadow = true;
@@ -497,18 +530,7 @@ export function createSanctuaryScene({ renderer }: { renderer: THREE.WebGLRender
     colliderMeshes.push(slab);
 
     if (floor.index === 0) {
-      // 1F concentric brass astrolabe floor inlays & radial compass lines
-      for (const r of [5.2, 9.8, 14.6]) {
-        const inlay = new THREE.Mesh(new THREE.RingGeometry(r - 0.035, r + 0.035, 96), matBrass);
-        inlay.rotation.x = -Math.PI / 2;
-        inlay.position.y = 0.004;
-        scene.add(inlay);
-      }
-      for (let i = 0; i < 8; i++) {
-        const a = (i / 8) * TAU;
-        if (Math.abs(Math.sin(a)) < 0.05 && Math.cos(a) < 0) continue; // skip vestibule path overlap
-        addStaticBox(matBrass, 0.045, 0.006, 9.2, Math.sin(a) * 10.0, 0.003, -Math.cos(a) * 10.0, { rotY: -a });
-      }
+      addCompass(scene, matBrass);
     } else {
       const fascia = new THREE.Mesh(
         new THREE.TorusGeometry(floor.innerRadius + 0.04, 0.075, 10, 84),
@@ -566,13 +588,39 @@ export function createSanctuaryScene({ renderer }: { renderer: THREE.WebGLRender
     }
   }
 
+  const finishes = { dark: matTitanium, wood: matWalnut, brass: matBrass, lamp: matWarmLed };
+  resources.add(addArcade(instances.add, finishes));
+  // The arcades project into the room by about 65 cm. Keep their front faces
+  // and the south entrance in agreement with the navigation mesh.
+  for (let i = 0; i < 24; i++) {
+    const a = (i + .5) * TAU / 24;
+    const portal = i === 11 || i === 12;
+    const bottom = portal ? FLOORS[1].y : 0;
+    addStaticBox(matCollider, 4.82, 10.8 - bottom, .56, 19.08 * Math.sin(a), (10.8 + bottom) / 2, -19.08 * Math.cos(a), { rotY: -a, collide: true });
+  }
+
   // 2F Cross-Atrium Glass Skybridge
   const bridgeLen = BUILDING.skybridge2F.spanHalfX * 2;
   const bridgeW = BUILDING.skybridge2F.halfWidth * 2;
-  addStaticBox(matConcrete, bridgeLen, 0.24, bridgeW, 0, BUILDING.skybridge2F.y - 0.12, BUILDING.skybridge2F.z, { collide: true, shadow: true, receive: true });
+  // Keep collision continuous under the inset central glazing.
+  const bridge = BUILDING.skybridge2F;
+  addStaticBox(matCollider, bridgeLen, .24, bridgeW, 0, bridge.y - .12, bridge.z, { collide: true });
+  const glassDeck = matGlass.clone();
+  glassDeck.opacity = .31;
+  addStaticBox(glassDeck, bridgeLen, .06, bridgeW - .72, 0, bridge.y - .04, bridge.z);
+  for (let x = -10.5; x < 11; x += 1.5) {
+    addStaticBox(matTitanium, .082, .17, bridgeW - .36, x, bridge.y - .14, bridge.z, { shadow: true });
+    addStaticBox(matBrass, .035, .015, bridgeW - .36, x, bridge.y - .012, bridge.z);
+  }
   for (const side of [-1, 1]) {
     const rz = BUILDING.skybridge2F.z + side * (BUILDING.skybridge2F.halfWidth - 0.04);
+    addStaticBox(matTitanium, bridgeLen, .24, .38, 0, bridge.y - .126, rz - side * .145, { shadow: true, receive: true });
+    addStaticBox(matBrass, bridgeLen, .044, .045, 0, bridge.y - .03, rz + side * .052);
     addStaticBox(matBrass, bridgeLen, 0.06, 0.08, 0, BUILDING.skybridge2F.y + 1.08, rz);
+    for (let x = -10.5; x < 11; x += 3) {
+      addStaticBox(matTitanium, .055, 1.09, .072, x, bridge.y + .535, rz);
+      addStaticBox(matBrass, .088, .12, .097, x, bridge.y + .065, rz);
+    }
     addStaticBox(matGlass, bridgeLen, 1.02, 0.04, 0, BUILDING.skybridge2F.y + 0.54, rz, { collide: true });
     addStaticBox(matWarmLed, bridgeLen - 1.0, 0.02, 0.03, 0, BUILDING.skybridge2F.y - 0.24, rz);
   }
@@ -581,9 +629,9 @@ export function createSanctuaryScene({ renderer }: { renderer: THREE.WebGLRender
   const wallSegs = 36;
   const wallR = BUILDING.outerRadius + 0.12;
   const segArc = (TAU * wallR) / wallSegs + 0.08;
-  const vestOpenHalfAngle = Math.atan2(BUILDING.vestibule.halfWidth, wallR);
-  // Smooth 1F-2F cylindrical wall leaving vestibule portal open around +Z (theta = PI in Three CylinderGeometry)
-  const wallArcStart = Math.PI + vestOpenHalfAngle;
+  const vestOpenHalfAngle = Math.asin(BUILDING.vestibule.halfWidth / (wallR - 0.18));
+  // Smooth 1F-2F cylindrical wall leaving vestibule portal open around +Z (theta = 0 in Three CylinderGeometry)
+  const wallArcStart = vestOpenHalfAngle;
   const wallArcLen = TAU - vestOpenHalfAngle * 2;
   const smoothWallGeo = new THREE.CylinderGeometry(wallR - 0.18, wallR - 0.18, 10.8, 72, 1, true, wallArcStart, wallArcLen);
   const smoothWallMat = matCharcoal.clone();
@@ -624,7 +672,7 @@ export function createSanctuaryScene({ renderer }: { renderer: THREE.WebGLRender
     addStaticBox(matPanoramaGlass, segArc, 5.4, 0.06, x, FLOORS[2].y + 3.55, z, { rotY, collide: true });
     addStaticBox(matTitanium, segArc, 0.5, 0.42, x, FLOORS[2].y + 6.5, z, { rotY });
 
-    if (i % 3 === 0 && !isVestibuleOpening) {
+    if (i % 3 === 1 && !isVestibuleOpening) {
       const rx = Math.sin(a) * (wallR - 0.34);
       const rz = -Math.cos(a) * (wallR - 0.34);
       addStaticBox(matTitanium, 0.48, BUILDING.wallHeight, 0.56, rx, BUILDING.wallHeight / 2, rz, { rotY, collide: true, shadow: true });
@@ -636,7 +684,7 @@ export function createSanctuaryScene({ renderer }: { renderer: THREE.WebGLRender
   const vest = BUILDING.vestibule;
   const vestLen = vest.zEnd - vest.zStart;
   const vestMidZ = (vest.zStart + vest.zEnd) / 2;
-  addStaticBox(matConcrete, vest.halfWidth * 2 + 0.6, 0.36, vestLen + 1.2, 0, -0.18, vestMidZ, { collide: true, receive: true });
+  addStaticBox(matConcrete, vest.halfWidth * 2 + 0.6, 0.36, vestLen + 1.2, 0, -0.185, vestMidZ, { collide: true, receive: true });
   addStaticBox(matTitanium, vest.halfWidth * 2 + 0.6, 0.28, vestLen + 0.6, 0, vest.ceilingY + 0.14, vestMidZ, { collide: true });
   // Coffered crossbeams & recessed side warm LED coves (replaces harsh giant glowing ceiling rectangle)
   for (let b = 0; b < 4; b++) {
@@ -647,23 +695,28 @@ export function createSanctuaryScene({ renderer }: { renderer: THREE.WebGLRender
   for (const side of [-1, 1]) {
     addStaticBox(matCharcoal, 0.36, vest.ceilingY + 0.2, vestLen + 0.4, side * (vest.halfWidth + 0.18), vest.ceilingY / 2, vestMidZ, { collide: true });
     addStaticBox(matWarmLed, 0.05, 0.04, vestLen - 1.0, side * (vest.halfWidth - 0.18), vest.ceilingY - 0.04, vestMidZ);
-    addStaticBox(matBrass, 0.05, 0.05, vestLen - 0.8, side * (vest.halfWidth - 0.05), 0.95, vestMidZ);
     // Portal threshold pilasters framing the 1F atrium reveal
     addStaticBox(matTitanium, 0.44, vest.ceilingY + 0.2, 0.44, side * (vest.halfWidth - 0.02), vest.ceilingY / 2, vest.zStart + 0.15, { shadow: true });
     addStaticBox(matBrass, 0.08, vest.ceilingY - 0.2, 0.08, side * (vest.halfWidth - 0.24), vest.ceilingY / 2, vest.zStart + 0.15);
   }
   addStaticBox(matBrass, vest.halfWidth * 2 + 0.2, 0.12, 0.28, 0, vest.ceilingY - 0.06, vest.zStart + 0.15);
   addStaticBox(matTitanium, vest.halfWidth * 2 + 0.6, vest.ceilingY + 0.2, 0.36, 0, vest.ceilingY / 2, vest.zEnd + 0.18, { collide: true });
+  resources.add(addVestibule(scene, finishes, addStaticBox));
+
   // Vaulted Architectural Dome ribs merged into 1 single draw call
   const domeRibGeos: THREE.BufferGeometry[] = [];
   for (let i = 0; i < 12; i++) {
-    const a = (i / 12) * TAU;
+    const a = ((i + 0.5) / 12) * TAU;
     const curve = new THREE.CatmullRomCurve3([
       new THREE.Vector3(Math.sin(a) * wallR, BUILDING.wallHeight - 0.2, -Math.cos(a) * wallR),
       new THREE.Vector3(Math.sin(a) * 14.2, 21.4, -Math.cos(a) * 14.2),
       new THREE.Vector3(Math.sin(a) * 6.8, BUILDING.domePeakY, -Math.cos(a) * 6.8),
     ]);
     domeRibGeos.push(new THREE.TubeGeometry(curve, 24, 0.22, 8, false));
+  }
+  for (const r of [9.1, 14.2, 18.75]) {
+    const ringY = r === 9.1 ? 22.67 : r === 14.2 ? 21.4 : 18.11;
+    domeRibGeos.push(new THREE.TorusGeometry(r, .067, 6, 96).rotateX(Math.PI / 2).translate(0, ringY, 0));
   }
   const mergedDomeRibs = mergeGeometries(domeRibGeos, false);
   for (const g of domeRibGeos) g.dispose();
@@ -678,6 +731,16 @@ export function createSanctuaryScene({ renderer }: { renderer: THREE.WebGLRender
   oculusRing.rotation.x = Math.PI / 2;
   oculusRing.position.y = BUILDING.domePeakY;
   scene.add(oculusRing);
+  const oculusLight = new THREE.Mesh(new THREE.TorusGeometry(6.53, .037, 6, 96), matWarmLed);
+  oculusLight.rotation.x = Math.PI / 2;
+  oculusLight.position.y = BUILDING.domePeakY - .05;
+  scene.add(oculusLight);
+  for (let i = 0; i < 72; i++) {
+    const a = i * TAU / 72;
+    const major = i % 6 === 0;
+    const r = major ? 6.14 : 6.39;
+    addStaticBox(matBrass, major ? .14 : .072, .14, major ? 1.42 : .52, Math.sin(a) * r, BUILDING.domePeakY, -Math.cos(a) * r, { rotY: -a });
+  }
 
   // =========================================================================
   // 2. REAL WALKABLE SWITCHBACK STAIRS (1F -> 2F West, 2F -> 3F East)
@@ -703,7 +766,14 @@ export function createSanctuaryScene({ renderer }: { renderer: THREE.WebGLRender
       const zPos = flight.zStart + dirZ * (s + 0.5) * stepD;
       const yPos = flight.yStart + (s + 0.5) * stepH;
       addStaticBox(matTitanium, flight.width - 0.08, stepH, stepD + 0.04, flight.xCenter, yPos, zPos, { receive: true });
+      const nose = zPos - dirZ * (stepD * .5 + .018);
+      addStaticBox(matBrass, flight.width - .12, .021, .045, flight.xCenter, yPos + stepH * .43, nose);
       if (s % 3 === 0) {
+        for (const side of [-1, 1]) {
+          const x = flight.xCenter + side * flight.width * .5;
+          addStaticBox(matTitanium, .065, 1.05, .065, x, yPos + .49, zPos);
+          addStaticBox(matBrass, .088, .14, .088, x, yPos + .14, zPos);
+        }
         addStaticBox(matWarmLed, flight.width - 0.4, 0.015, 0.02, flight.xCenter, yPos + stepH * 0.45, zPos - dirZ * (stepD * 0.48));
       }
     }
@@ -742,6 +812,39 @@ export function createSanctuaryScene({ renderer }: { renderer: THREE.WebGLRender
     addStaticBox(matCollider, 0.16, shaftH, elev.depth + 0.3, elev.x + sx * (elev.width / 2 + 0.14), shaftH / 2, elev.z, { collide: true });
   }
 
+  // The upper gallery's circular cutout reaches the lift threshold. Bridge
+  // that gap with a guarded landing, leaving the two side exits unobstructed.
+  const thresholdZ = elev.z + elev.depth / 2;
+  const frontZ = elev.entryZ + 1;
+  const landingDepth = frontZ - thresholdZ;
+  for (const side of [-1, 1]) {
+    const x = elev.x + side * (elev.width / 2 + .16);
+    addStaticBox(matTitanium, .18, shaftH, .22, x, shaftH / 2, thresholdZ);
+    addStaticBox(matBrass, .052, shaftH, .04, x, shaftH / 2, thresholdZ + .12);
+    addStaticBox(matGlass, .03, shaftH - .13, elev.depth, x, shaftH / 2, elev.z);
+  }
+  addStaticBox(matTitanium, elev.width + .52, .16, elev.depth + .32, elev.x, shaftH, elev.z);
+  for (const floor of FLOORS) {
+    const lintelY = floor.y + elev.cabinHeight + .28;
+    addStaticBox(matTitanium, elev.width + .48, .32, .22, elev.x, lintelY, thresholdZ);
+    addStaticBox(matWarmLed, elev.width, .036, .035, elev.x, lintelY - .124, thresholdZ + .12);
+    if (floor.index === 0) continue;
+
+    const halfWidth = (floor.innerRadius + .14) * Math.sin(TAU / 24);
+    const railZ = -(floor.innerRadius + .14) * Math.cos(TAU / 24);
+    const width = 2 * halfWidth;
+    addStaticBox(matTitanium, width, .21, landingDepth, 0, floor.y - .098, frontZ - landingDepth / 2, { collide: true, receive: true });
+    addStaticBox(matWarmLed, width, .028, .028, 0, floor.y - .145, frontZ);
+    addStaticBox(matGlass, width, 1.05, .045, 0, floor.y + .56, frontZ, { collide: true });
+    addStaticBox(matBrass, width, .05, .082, 0, floor.y + 1.1, frontZ);
+    for (const side of [-1, 1]) {
+      const x = side * halfWidth;
+      addStaticBox(matTitanium, .078, 1.1, .078, x, floor.y + .55, frontZ);
+      addStaticBox(matBrass, .082, .05, frontZ - railZ, x, floor.y + 1.1, (frontZ + railZ) / 2);
+      addStaticBox(matGlass, .04, 1.05, frontZ - railZ, x, floor.y + .56, (frontZ + railZ) / 2, { collide: true });
+    }
+  }
+
   // Call posts (static visual)
   for (const floor of FLOORS) {
     addStaticBox(matTitanium, 0.22, 1.25, 0.18, elev.x + elev.width / 2 + 0.42, floor.y + 0.625, elev.z + elev.depth / 2 + 0.36);
@@ -773,24 +876,28 @@ export function createSanctuaryScene({ renderer }: { renderer: THREE.WebGLRender
   elevatorCabin.add(cabinFallback);
 
   void assets.loadGltf('assets/models/elevator-cabin.glb').then(gltf => {
-    if (!gltf) return;
+    if (!gltf || sceneDisposed) return;
     const batches = buildMergedGltfBatches(gltf.scene, maps);
     if (batches.length === 0) return;
     cabinFallback.visible = false;
+    // The exported module is 2.50 × 2.50 × 2.85 m, the shaft is 3.0 × 2.8 × 3.1 m.
+    const cabinModel = new THREE.Group();
+    cabinModel.scale.set(elev.width / 2.5, elev.cabinHeight / 2.85, elev.depth / 2.5);
+    elevatorCabin.add(cabinModel);
     for (const batch of batches) {
       const m = new THREE.Mesh(batch.geometry, batch.material);
       m.receiveShadow = true;
-      elevatorCabin.add(m);
+      cabinModel.add(m);
     }
     onAssetReady?.();
   });
 
   // Interior floor selection buttons inside the cabin
-  const btnGeo = new THREE.BoxGeometry(0.14, 0.22, 0.22);
+  const btnGeo = new THREE.BoxGeometry(0.10, 0.13, 0.24);
   resources.add(btnGeo);
   for (const floor of FLOORS) {
-    const btn = new THREE.Mesh(btnGeo, matCyanLed);
-    btn.position.set(elev.width / 2 - 0.18, 1.05 + floor.index * 0.28, elev.depth / 2 - 0.36);
+    const btn = new THREE.Mesh(btnGeo, matCollider);
+    btn.position.set(1.038 * elev.width / 2.5, (1.14 + floor.index * 0.12) * elev.cabinHeight / 2.85, 0.91 * elev.depth / 2.5);
     btn.userData.interactable = {
       kind: 'elevator-floor',
       targetFloor: floor.index,
@@ -1085,12 +1192,10 @@ export function createSanctuaryScene({ renderer }: { renderer: THREE.WebGLRender
   const aoPlaneGeo = new THREE.PlaneGeometry(1, 1);
   resources.add(aoMat);
   resources.add(aoPlaneGeo);
+  const contactMatrices: THREE.Matrix4[] = [];
   function addContactAo(w: number, d: number, x: number, y: number, z: number, rotY = 0) {
-    const m = new THREE.Mesh(aoPlaneGeo, aoMat);
-    m.scale.set(w, d, 1);
-    m.position.set(x, y + 0.002, z);
-    m.rotation.set(-Math.PI / 2, 0, rotY);
-    scene.add(m);
+    const orientation = new THREE.Quaternion().setFromEuler(new THREE.Euler(-Math.PI / 2, rotY, 0, 'YXZ'));
+    contactMatrices.push(new THREE.Matrix4().compose(new THREE.Vector3(x, y + 0.002, z), orientation, new THREE.Vector3(w, d, 1)));
   }
   // =========================================================================
   // 5. INSTANCED MODULAR BLENDER ASSETS: 15 BOOKSHELVES, 8 DESKS, 2 KIOSKS
@@ -1211,7 +1316,8 @@ export function createSanctuaryScene({ renderer }: { renderer: THREE.WebGLRender
     pushColliderBox(1.92, 0.8, 0.96, new THREE.Matrix4().multiplyMatrices(group.matrixWorld, colMat));
 
     const chairHit = new THREE.Mesh(chairHitGeo, matCollider);
-    chairHit.position.set(0.06, 0.55, 0.88);
+    if (spec.floor === 2) chairHit.position.set(0, 0.57, -0.32);
+    else chairHit.position.set(0.06, 0.55, 0.88);
     chairHit.userData.interactable = {
       kind: 'seat',
       floor: spec.floor,
@@ -1230,7 +1336,7 @@ export function createSanctuaryScene({ renderer }: { renderer: THREE.WebGLRender
     addDynamicBox(fb, matTitanium, 1.9, 0.08, 0.92, 0, 0.74, 0, { receive: true });
     addDynamicBox(fb, matCharcoal, 0.56, 0.82, 0.56, 0.06, 0.42, 0.88);
     group.add(fb);
-    addContactAo(2.6, 1.9, spec.x, spec.y, spec.z, spec.rotationY);
+    addContactAo(2.6, 1.9, spec.x, spec.y + (spec.floor === 0 ? 0.012 : 0), spec.z, spec.rotationY);
     // Add woven sanctuary area rug beneath each 1F reading desk cluster
     if (spec.floor === 0) {
       const rugMat = new THREE.MeshStandardMaterial({
@@ -1256,45 +1362,30 @@ export function createSanctuaryScene({ renderer }: { renderer: THREE.WebGLRender
   }
 
   // 1F Human-scale reading lounge benches & standing brass floor lamps on the 4 diagonal axes
-  const matWalnut = new THREE.MeshStandardMaterial({ color: '#4d2e1b', roughness: 0.46, metalness: 0.04, bumpMap: maps.brushedMetalBump, bumpScale: 0.008 });
   const matLeather = new THREE.MeshStandardMaterial({ color: '#6b3822', roughness: 0.64, metalness: 0.02, bumpMap: maps.clothBump, bumpScale: 0.016 });
   resources.add(matWalnut);
   resources.add(matLeather);
-  for (const deg of [45, 135, 225, 315]) {
-    const a = (deg * Math.PI) / 180;
-    const bx = Math.sin(a) * 9.8;
-    const bz = -Math.cos(a) * 9.8;
-    const rotY = -a;
-    const benchGroup = new THREE.Group();
-    benchGroup.position.set(bx, 0, bz);
-    benchGroup.rotation.y = rotY;
-    scene.add(benchGroup);
-    addDynamicBox(benchGroup, matWalnut, 1.85, 0.08, 0.62, 0, 0.36, 0, { shadow: true, receive: true });
-    addDynamicBox(benchGroup, matLeather, 1.72, 0.09, 0.54, 0, 0.44, 0, { shadow: true, receive: true });
-    addDynamicBox(benchGroup, matCharcoal, 0.08, 0.34, 0.52, -0.78, 0.17, 0, { shadow: true });
-    addDynamicBox(benchGroup, matCharcoal, 0.08, 0.34, 0.52, 0.78, 0.17, 0, { shadow: true });
-    // Standing brass torchiere floor lamp beside each bench
-    const lampX = 1.28;
-    const lampBase = new THREE.Mesh(new THREE.CylinderGeometry(0.18, 0.22, 0.04, 24), matBrass);
-    lampBase.position.set(lampX, 0.02, 0);
-    lampBase.receiveShadow = true;
-    benchGroup.add(lampBase);
-    const lampPole = new THREE.Mesh(new THREE.CylinderGeometry(0.018, 0.024, 1.78, 12), matBrass);
-    lampPole.position.set(lampX, 0.91, 0);
-    lampPole.castShadow = true;
-    benchGroup.add(lampPole);
-    const lampShade = new THREE.Mesh(new THREE.CylinderGeometry(0.16, 0.24, 0.26, 24), matWarmLed);
-    lampShade.position.set(lampX, 1.86, 0);
-    benchGroup.add(lampShade);
-    addContactAo(2.6, 1.1, bx, 0, bz, rotY);
-    benchGroup.updateMatrixWorld(true);
-    pushColliderBox(1.9, 0.55, 0.68, new THREE.Matrix4().multiplyMatrices(benchGroup.matrixWorld, new THREE.Matrix4().makeTranslation(0, 0.28, 0)));
+  const furniture = addReadingFurniture(instances.add, {
+    brass: matBrass, dark: matTitanium, warm: matWarmLed, wood: matWalnut, leather: matLeather,
+  });
+  for (const { x, z, rotationY } of BENCHES) {
+    const bench = new THREE.Matrix4().makeRotationY(rotationY).setPosition(x, 0.28, z);
+    addContactAo(2.6, 1.1, x, 0, z, rotationY);
+    pushColliderBox(1.9, 0.55, 0.68, bench);
+    pushColliderBox(0.29, 1.9, 0.29, bench.multiply(new THREE.Matrix4().makeTranslation(1.28, 0.67, 0)));
   }
+
+  for (const spec of KIOSKS) addContactAo(2, 1.8, spec.x, spec.y, spec.z);
+  addContactAo(10.6, 10.6, 0, 0, 0);
+  const contacts = new THREE.InstancedMesh(aoPlaneGeo, aoMat, contactMatrices.length);
+  contactMatrices.forEach((matrix, i) => contacts.setMatrixAt(i, matrix));
+  scene.add(contacts);
 
   void Promise.all([
     assets.loadGltf('assets/models/sci-fi-desk.glb'),
     assets.loadGltf('assets/models/quiet-pod.glb'),
   ]).then(([deskGltf, podGltf]) => {
+    if (sceneDisposed) return;
     const adjustDeskMat = (mat: THREE.MeshStandardMaterial, meshName: string) => {
       if (mat.emissiveIntensity > 1.2 && meshName.includes('Holo')) {
         mat.emissiveIntensity = 0.65;
@@ -1310,6 +1401,7 @@ export function createSanctuaryScene({ renderer }: { renderer: THREE.WebGLRender
       if (batches.length > 0) {
         for (const d of floor1Desks) d.fallback.visible = false;
         mountInstancedBatches(batches, floor1Desks.map(d => d.group), true);
+        furniture.addDeskDetails();
       }
     }
     const podSource = podGltf ?? deskGltf;
@@ -1318,6 +1410,7 @@ export function createSanctuaryScene({ renderer }: { renderer: THREE.WebGLRender
       if (batches.length > 0) {
         for (const d of floor3Pods) d.fallback.visible = false;
         mountInstancedBatches(batches, floor3Pods.map(d => d.group), true);
+        if (podGltf) furniture.addPodDetails();
       }
     }
     onAssetReady?.();
@@ -1359,7 +1452,7 @@ export function createSanctuaryScene({ renderer }: { renderer: THREE.WebGLRender
   }
 
   void assets.loadGltf('assets/models/holo-kiosk.glb').then(gltf => {
-    if (!gltf) return;
+    if (!gltf || sceneDisposed) return;
     const batches = buildMergedGltfBatches(gltf.scene, maps, mat => {
       if (mat.emissiveIntensity > 1.0) {
         mat.emissiveIntensity = 0.72;

@@ -1,6 +1,7 @@
 import * as THREE from 'three';
 
 export type ProceduralMaterialMaps = {
+  walnut: THREE.CanvasTexture;
   stoneColor: THREE.CanvasTexture;
   stoneBump: THREE.CanvasTexture;
   stoneRoughness: THREE.CanvasTexture;
@@ -246,6 +247,31 @@ export function createProceduralMaps(maxAnisotropy: number): ProceduralMaterialM
   }
   clothCtx.putImageData(clothImg, 0, 0);
 
+  // Long, slightly wandering growth rings with fine open pores. Use a neutral
+  // grain so the same map works with the warm oak and dark walnut finishes.
+  const board = document.createElement('canvas');
+  board.width = 512;
+  board.height = 256;
+  const wood = board.getContext('2d')!;
+  const grain = wood.createImageData(board.width, board.height);
+  for (let y = 0; y < board.height; y++) {
+    for (let x = 0; x < board.width; x++) {
+      const u = x / board.width, v = y / board.height;
+      const warp = smoothNoise2D(u * 3, v * 3, 3, 73);
+      const ring = 2 * Math.PI * (v * 18 + 1.7 * warp + 0.18 * Math.sin(u * 2 * Math.PI));
+      const pores = smoothNoise2D(u * 12, v * 220, 12, 124);
+      const tone = 202 + 24 * Math.sin(ring) + 12 * Math.sin(3 * ring) + 22 * (warp - 0.5)
+        + 24 * (pores - 0.5) - 29 * Math.pow(pores, 6) + (rand() - 0.5) * 11;
+      const off = (y * board.width + x) * 4;
+      grain.data[off] = tone + 9;
+      grain.data[off + 1] = tone;
+      grain.data[off + 2] = tone - 8;
+      grain.data[off + 3] = 255;
+    }
+  }
+  wood.putImageData(grain, 0, 0);
+  const walnut = tileTexture(board, 1, 1, maxAnisotropy, true);
+  owned.push(walnut);
   const stoneColor = tileTexture(stoneColorCanvas, 1, 1, maxAnisotropy, true);
   const stoneBump = tileTexture(stoneBumpCanvas, 1, 1, maxAnisotropy);
   const stoneRoughness = tileTexture(stoneRoughCanvas, 1, 1, maxAnisotropy);
@@ -263,6 +289,7 @@ export function createProceduralMaps(maxAnisotropy: number): ProceduralMaterialM
   );
 
   return {
+    walnut,
     stoneColor,
     stoneBump,
     stoneRoughness,

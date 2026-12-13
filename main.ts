@@ -533,6 +533,14 @@ function start() {
     announce(`阅读氛围已切换为：${AMBIENCE_LABELS[next]}`);
   }
 
+  function visitFloor(index: FloorIndex) {
+    const { x, y, z, yaw, pitch } = BUILDING.spawn;
+    if (index === 0) fps.teleportTo(x, y, z, yaw, pitch);
+    else if (index === 1) fps.teleportTo(0, FLOORS[1].y, BUILDING.skybridge2F.z, 0, 0);
+    else fps.teleportTo(0, FLOORS[2].y, 14.5, -0.11, 0.18);
+    sfx.playSoftClick();
+  }
+
   function getSpotlightCommands(): SpotlightAction[] {
     const cmds: SpotlightAction[] = [];
     if (mostRecentBook) {
@@ -547,9 +555,9 @@ function start() {
       });
     }
     cmds.push(
-      { id: 'f0', group: '楼层', title: '前往 1F 迎宾中庭', subtitle: '入口廊道、全息检索台与开放阅览区', keywords: '1f atrium lobby', run: () => { fps.teleportTo(0, FLOORS[0].y, 16.2, 0, 0.04); sfx.playSoftClick(); } },
-      { id: 'f1', group: '楼层', title: '前往 2F 环形主书廊', subtitle: '15 组书架 720 册实体馆藏与跨廊天桥', keywords: '2f gallery shelves books', run: () => { fps.teleportTo(0, FLOORS[1].y, BUILDING.skybridge2F.z, 0, -0.05); sfx.playSoftClick(); } },
-      { id: 'f2', group: '楼层', title: '前往 3F 穹顶观星静读区', subtitle: '全景星窗与独立静音阅读舱', keywords: '3f dome observatory stars', run: () => { fps.teleportTo(0, FLOORS[2].y, 14.5, 0, 0.02); sfx.playSoftClick(); } },
+      { id: 'f0', group: '楼层', title: '前往 1F 迎宾中庭', subtitle: '入口廊道、全息检索台与开放阅览区', keywords: '1f atrium lobby', run: () => visitFloor(0) },
+      { id: 'f1', group: '楼层', title: '前往 2F 环形主书廊', subtitle: '15 组书架 720 册实体馆藏与跨廊天桥', keywords: '2f gallery shelves books', run: () => visitFloor(1) },
+      { id: 'f2', group: '楼层', title: '前往 3F 穹顶观星静读区', subtitle: '全景星窗与独立静音阅读舱', keywords: '3f dome observatory stars', run: () => visitFloor(2) },
       { id: 'lib', group: '书库', title: '打开我的书库工作台', subtitle: '筛选、排序、文件夹导入与全文检索 (Tab)', keywords: 'library catalog workbench', run: () => openLibrary() },
       { id: 'amb-night', group: '氛围', title: '氛围预设：星夜（通透冷光）', subtitle: '清澈观星天光与清晰建筑明暗层次', keywords: 'lighting night starlight 星夜', run: () => setAmbiencePreset('night') },
       { id: 'amb-hearth', group: '氛围', title: '氛围预设：暖炉（2700K 琥珀书房）', subtitle: '温润黄铜与胡桃木暖色漫反射', keywords: 'lighting warm hearth 暖炉 暖白', run: () => setAmbiencePreset('hearth') },
@@ -608,15 +616,11 @@ function start() {
       const target = btn.dataset.teleport;
       setDrawerOpen(false);
       if (target === 'spawn') {
-        fps.teleportTo(BUILDING.spawn.x, BUILDING.spawn.y, BUILDING.spawn.z, BUILDING.spawn.yaw, BUILDING.spawn.pitch);
+        const { x, y, z, yaw, pitch } = BUILDING.entrance;
+        fps.teleportTo(x, y, z, yaw, pitch);
         return;
       }
-      const floorIndex = Number(target) as FloorIndex;
-      const y = FLOORS[floorIndex].y;
-      if (floorIndex === 0) fps.teleportTo(0, y, 16.2, 0, 0.04);
-      else if (floorIndex === 1) fps.teleportTo(0, y, BUILDING.skybridge2F.z, 0, -0.05);
-      else fps.teleportTo(0, y, 14.5, 0, 0.02);
-      sfx.playSoftClick();
+      visitFloor(Number(target) as FloorIndex);
     });
   }
 

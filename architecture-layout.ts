@@ -91,6 +91,13 @@ export const BUILDING = {
     ceilingY: 3.35,
   },
   spawn: {
+    x: -5.8,
+    y: 0,
+    z: 9.0,
+    yaw: -0.57,
+    pitch: 0.305,
+  },
+  entrance: {
     x: 0,
     y: 0,
     z: 24.4,
@@ -163,16 +170,18 @@ function makeDesk(id: string, floor: FloorIndex, label: string, radius: number, 
   const y = FLOORS[floor].y;
   const x = Math.sin(angle) * radius;
   const z = -Math.cos(angle) * radius;
-  // Local desk chair sits at local +Z (0.88m); facing inward means local -Z looks toward origin -> rotationY = -angle + PI
-  const rotationY = faceOutward ? -angle : Math.PI - angle;
+  // The desk chair faces local -Z. The 3F lounge chair and its open side
+  // face +Z, with the curved walnut screen behind the seat at local -Z.
+  const rotationY = Math.PI - angle;
   const sinR = Math.sin(rotationY);
   const cosR = Math.cos(rotationY);
-  // Chair local position is (0.06, 0, 0.88); seated eye height is ~1.18m above floor.
-  const eyeX = x + 0.06 * cosR + 0.88 * sinR;
-  const eyeZ = z - 0.06 * sinR + 0.88 * cosR;
-  // Look toward desk surface & beyond (-Z in desk local space).
-  const lookX = x - 2.4 * sinR;
-  const lookZ = z - 2.4 * cosR;
+  const seatX = faceOutward ? 0 : 0.06;
+  const seatZ = faceOutward ? -0.32 : 0.88;
+  const eyeX = x + seatX * cosR + seatZ * sinR;
+  const eyeZ = z - seatX * sinR + seatZ * cosR;
+  const lookZLocal = faceOutward ? 2.4 : -2.4;
+  const lookX = x + lookZLocal * sinR;
+  const lookZ = z + lookZLocal * cosR;
   return {
     id,
     floor,
@@ -182,7 +191,7 @@ function makeDesk(id: string, floor: FloorIndex, label: string, radius: number, 
     z,
     rotationY,
     seatEye: [eyeX, y + 1.18, eyeZ],
-    seatLook: [lookX, y + 1.02, lookZ],
+    seatLook: [lookX, y + (faceOutward ? 1.7 : 1.02), lookZ],
   };
 }
 
@@ -194,7 +203,7 @@ export const DESKS: readonly DeskPlacement[] = [
   makeDesk('desk-1f-e2', 0, '1F 东北阅览桌', 12.2, 0.78, false),
   // 3F stargazing quiet reading pods (facing outward toward the panoramic space dome!)
   makeDesk('desk-3f-nw', 2, '3F 北西观星静读舱', 15.6, -0.58, true),
-  makeDesk('desk-3f-ne', 2, '3F 北东观星静读舱', 15.6, 0.58, true),
+  makeDesk('desk-3f-ne', 2, '3F 北东观星静读舱', 15.6, 0.29, true),
   makeDesk('desk-3f-sw', 2, '3F 南西观星静读舱', 15.6, -2.42, true),
   makeDesk('desk-3f-se', 2, '3F 南东观星静读舱', 15.6, 2.42, true),
 ];
