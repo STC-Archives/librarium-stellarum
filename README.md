@@ -40,6 +40,7 @@ npm run build         # 复制支持资源并构建多页应用（index.html + a
 npm start             # 启动生产服务，提供 dist/ 静态页面与 /api/* 书库接口
 npm run preview       # 纯静态预览 dist/（不含个人书库 /api/*）
 npm run typecheck     # 分别检查前端（tsconfig.json）与后端（tsconfig.server.json）
+npm run test:render   # 帧调度、实例裁剪、画质和第一人称相机测试
 npm run test:library  # 运行 Node 原生后端与 SQLite/FTS5/EPUB/PDF 测试（tests/library.test.ts）
 npm test              # 运行 Playwright 浏览器场景回归（python3 tests/check_scene.py）
 ```
@@ -57,23 +58,31 @@ npm test              # 运行 Playwright 浏览器场景回归（python3 tests/
 
 ## 交互操作
 
+进入主馆时从 1F 中庭望向浑天仪。右上角“楼层与设置”可返回入口廊道，或直接抵达任一楼层。通过快搜输入“望远镜”可前往 3F 观星位，按 `E` 观测，按 `Esc` 返回。书架上的装饰册仅作陈列，准星对准可读藏书时会显示书名。
+
+桌面端首次使用高画质，触屏设备默认均衡。设置会记住手动选择的画质，并显示当前渲染像素尺寸和实际启用的 MSAA 倍数。超清档在显卡和画面尺寸允许时开启超采样。分辨率受 GPU 纹理尺寸及像素预算限制，超清最高约 1200 万像素。低帧率时可按 `P` 查看性能，再切回均衡或流畅节能。
+
 | 操作 | 效果 |
 | --- | --- |
-| 点击画面 / 按住左键拖动 | 锁定鼠标自由环顾 / 拖拽环顾 |
+| 点击画面 / 按住左键拖动 | 激活准星目标，空白处点击锁定鼠标 / 拖拽环顾 |
 | `WASD` / `Shift` | 第一人称移动 / 轻跑（移动端使用屏幕方向盘） |
 | `E` | 靠近书架、座椅、检索台或电梯按钮时交互 |
 | `1` / `2` / `3`（在电梯内） | 选择 1F / 2F / 3F 全景电梯目标楼层 |
 | `Tab` / “我的书库”按钮 | 打开个人书库与跨书全文检索面板 |
-| “楼层 · 设置”抽屉 | 快捷传送楼层、呼叫电梯、切换星夜/暖白灯光、开关空间音效、暂停星核动画、全屏 |
+| “楼层与设置”抽屉 | 切换画质、星夜/暖炉/深空氛围，传送楼层、呼叫电梯、开关空间音效、暂停星核动画、全屏 |
 | 阅读器内 `←` / `→` / `PageUp` / `PageDown` / `Space` | 翻页（3D 模式支持鼠标/触屏拖页与双指捏合缩放） |
 | 阅读器内 `H` / `F` / `B` / `Escape` | 切换沉浸模式 / 全屏 / 书签 / 关闭阅读器 |
-| “♪ 声景” | 打开钢琴背景音乐面板（阅读时同步保留入口） |
+| “声景” | 打开钢琴背景音乐面板（阅读时同步保留入口） |
 
 ## 项目结构
 
 | 路径 | 职责 |
 | --- | --- |
 | `index.html` / `main.ts` / `style.css` | 3D 档案馆主入口、HUD、键盘/交互编排与按需渲染调度 |
+| `settings-drawer.ts` / `scene-hud.css` / `render-quality.ts` | 空间设置、快捷操作与画质预算 |
+| `sanctuary-arcade.ts` / `sanctuary-orrery.ts` / `sanctuary-sky.ts` | 拱廊、门厅与地面罗盘，浑天仪、星空及行星 |
+| `reading-furniture.ts` / `observatory-telescope.ts` / `book-textures.ts` | 阅览家具、望远镜和书架图集 |
+| `static-instances.ts` / `floor-lighting.ts` | 静态实例裁剪、楼面局部光照 |
 | `sanctuary-scene.ts` / `architecture-layout.ts` / `assets-loader.ts` | 三层档案馆几何、Blender Draco GLB 装配、楼层坐标与电梯/书架/座椅布局 |
 | `fps-controller.ts` / `wayfinder.ts` / `spatial-audio.ts` | `three-mesh-bvh` 胶囊体物理漫游、全息寻路光带与空间音效 |
 | `reader.ts` / `reader-text-layer.ts` / `pdf-pages.ts` / `pdfium-text-engine.ts` / `pdf-limits.ts` | 3D 翻页与 2D 精读 PDF 阅读器、PDF.js + PDFium WASM 选字、高亮标注与缓存边界 |
@@ -98,7 +107,7 @@ npm test              # 运行 Playwright 浏览器场景回归（python3 tests/
 运行修改前的基线检查：
 
 ```sh
-npm run typecheck && npm run test:library
+npm run typecheck && npm run test:render && npm run test:library
 ```
 
 运行浏览器端到端验证前需先构建最新 `dist/`（Playwright 依赖见 `tests/requirements.txt`）：
