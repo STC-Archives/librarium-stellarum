@@ -795,6 +795,9 @@ function start() {
     fps.clearInput();
     loop?.setActive(!document.hidden && !libraryPanel?.active && (!epubReader?.active || epubReader.reading3d));
   });
+  addEventListener('pageshow', event => {
+    if (event.persisted) loop?.setActive(!document.hidden && !libraryPanel?.active && (!epubReader?.active || epubReader.reading3d));
+  });
   addEventListener('pagehide', event => {
     if (event.persisted) { loop?.setActive(false); return; }
     observer.disconnect();
@@ -807,7 +810,7 @@ function start() {
     post.dispose();
     world.dispose();
     renderer.dispose();
-  }, { once: true });
+  });
 
   updateFloorHud(0);
   resize();
