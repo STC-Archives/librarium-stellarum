@@ -8,6 +8,7 @@
     <title>星穹档案馆 · The Astral Archive</title>
     <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 40 40'%3E%3Crect width='40' height='40' rx='11' fill='%2308121d'/%3E%3Cpath d='M8 12l12 5 12-5v18l-12 5-12-5zM20 17v18M8 12l12-5 12 5' fill='none' stroke='%237bded8' stroke-width='2'/%3E%3C/svg%3E" />
     <link rel="stylesheet" href="/style.css" />
+    <link rel="stylesheet" href="/scene-hud.css" />
   </head>
   <body>
     <main id="app">
@@ -24,23 +25,21 @@
         </div>
       </div>
 
-      <!-- Minimal floating HUD: top-left floor badge + top-right compact triggers -->
       <header class="hud-top">
         <div class="hud-floor-pill" aria-live="polite">
+          <svg aria-hidden="true" viewBox="0 0 24 24"><path d="M12 1v4m0 14v4M1 12h4m14 0h4M12 3a9 9 0 1 1 0 18 9 9 0 0 1 0-18Zm0 3 1.7 4.3L18 12l-4.3 1.7L12 18l-1.7-4.3L6 12l4.3-1.7Z"/></svg>
           <strong id="hud-floor-code">1F</strong>
-          <div>
-            <span id="hud-floor-name">迎宾中庭</span>
-            <small id="hud-floor-sub">点击画面锁视角 · WASD 漫游 · Tab 菜单</small>
-          </div>
+          <span id="hud-floor-name">迎宾中庭</span>
+          <small id="hud-floor-sub" class="sr-only"></small>
         </div>
-        <div class="hud-actions">
+        <nav class="hud-actions" aria-label="档案馆工具">
           <button id="hud-continue-reading" type="button" hidden title="一键继续上次阅读"></button>
-          <button id="spotlight-toggle" type="button" title="快速搜索书籍、全文与空间指令（Ctrl+K 或 /）">快搜 <kbd>⌘K</kbd></button>
-          <button id="library-toggle" type="button" aria-haspopup="dialog" aria-controls="library-panel" aria-expanded="false">我的书库 <kbd>Tab</kbd></button>
-          <button id="hud-menu-toggle" type="button" aria-controls="hud-drawer" aria-expanded="false">楼层 · 设置</button>
-          <button class="music-toggle" type="button" data-music-toggle aria-controls="music-panel" aria-expanded="false">♪ 声景</button>
-          <a class="hud-link" href="admin.html">书库管理 ↗</a>
-        </div>
+          <button id="spotlight-toggle" type="button" title="快速搜索书籍、全文与空间指令（Ctrl+K 或 /）" aria-label="快搜"><svg aria-hidden="true" viewBox="0 0 24 24"><path d="M17.3 10.2a7 7 0 1 1-14 0 7 7 0 0 1 14 0ZM15.4 15.3 21 21"/></svg><span>快搜</span><kbd>⌘K</kbd></button>
+          <button id="library-toggle" type="button" aria-haspopup="dialog" aria-controls="library-panel" aria-expanded="false" aria-label="我的书库"><svg aria-hidden="true" viewBox="0 0 24 24"><path d="M3 4h4v16H3zM10 4h3v16h-3zM15.5 5l3.4-.7 3 15-3.4.7z"/></svg><span>我的书库</span></button>
+          <button class="music-toggle" type="button" data-music-toggle aria-controls="music-panel" aria-expanded="false" title="音乐与声景"><svg aria-hidden="true" viewBox="0 0 24 24"><path d="M9 17V5l12-2v12M9 9l12-2M9 17a3.2 2.8 0 1 1-6.4 0 3.2 2.8 0 0 1 6.4 0ZM21 15a3.2 2.8 0 1 1-6.4 0 3.2 2.8 0 0 1 6.4 0Z"/></svg><span>声景</span></button>
+          <a class="hud-link" href="admin.html" title="书库管理" aria-label="书库管理"><svg aria-hidden="true" viewBox="0 0 24 24"><path d="M10 5H5a2 2 0 0 0-2 2v12a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-5M14 3h7v7M21 3 10 14"/></svg><span>书库管理</span></a>
+          <button id="hud-menu-toggle" type="button" aria-controls="hud-drawer" aria-expanded="false" aria-label="楼层与设置"><svg aria-hidden="true" viewBox="0 0 24 24"><path d="M3 7h4m6 0h8M3 17h9m6 0h3M13 7a3 3 0 1 1-6 0 3 3 0 0 1 6 0Zm5 10a3 3 0 1 1-6 0 3 3 0 0 1 6 0Z"/></svg><span>楼层与设置</span></button>
+        </nav>
       </header>
 
       <!-- Architectural Floor Radar (toggleable via M) & optional Perf Monitor (toggleable via P) -->
@@ -49,54 +48,52 @@
       </div>
       <div id="perf-hud" class="perf-hud" aria-live="off" hidden></div>
 
-      <!-- On-demand Tab / Settings floating drawer (hidden by default so 3D view stays 100% immersive) -->
-      <aside id="hud-drawer" class="hud-drawer" aria-label="快捷楼层与环境设置" hidden>
+      <aside id="hud-drawer" class="hud-drawer" aria-labelledby="settings-title" hidden>
         <div class="hud-drawer-head">
-          <strong>星穹档案馆 · 空间控制</strong>
-          <button id="hud-drawer-close" type="button" aria-label="关闭菜单">×</button>
+          <h2 id="settings-title">空间设置</h2>
+          <button id="hud-drawer-close" type="button" aria-label="关闭菜单"><svg aria-hidden="true" viewBox="0 0 24 24"><path d="m6 6 12 12M18 6 6 18"/></svg></button>
         </div>
-        <div class="hud-drawer-section">
-          <p class="eyebrow">QUICK FLOORS / 快捷抵达</p>
-          <div class="hud-floor-grid">
-            <button type="button" data-teleport="0">1F 迎宾中庭</button>
-            <button type="button" data-teleport="1">2F 环形主书廊</button>
-            <button type="button" data-teleport="2">3F 穹顶观星静读区</button>
-            <button type="button" data-teleport="spawn">回到入口廊道</button>
-          </div>
+        <div class="hud-drawer-body">
+          <section>
+            <div class="hud-row"><h3>画面质量</h3><output id="scene-resolution" aria-label="场景渲染分辨率"></output></div>
+            <div class="hud-quality-row" role="group" aria-label="3D 渲染画质预设">
+              <button type="button" data-quality="performance" aria-pressed="false" title="关闭阴影和后处理">流畅节能</button>
+              <button type="button" data-quality="balanced" aria-pressed="false" title="保留光影，关闭多重采样">均衡</button>
+              <button type="button" data-quality="high" aria-pressed="true" title="原生分辨率优先，最高 4× MSAA">高画质</button>
+              <button type="button" data-quality="ultra" aria-pressed="false" title="超采样，适合高性能显卡">超清</button>
+            </div>
+            <h3>灯光氛围</h3>
+            <div class="hud-scenes" role="group" aria-label="灯光氛围">
+              <button type="button" data-ambience="night" aria-pressed="true"><svg aria-hidden="true" viewBox="0 0 24 24"><path d="M19.9 15.3A8.8 8.8 0 0 1 8.7 4.1 9 9 0 1 0 19.9 15.3ZM17 2v6m-3-3h6M21 9v3m-1.5-1.5h3"/></svg>星夜</button>
+              <button type="button" id="lighting" data-ambience="hearth" aria-pressed="false"><svg aria-hidden="true" viewBox="0 0 24 24"><path d="M17 12a5 5 0 1 1-10 0 5 5 0 0 1 10 0ZM12 1v3m0 16v3M1 12h3m16 0h3M4.2 4.2l2.1 2.1m11.4 11.4 2.1 2.1m0-15.6-2.1 2.1M6.3 17.7l-2.1 2.1"/></svg>暖炉</button>
+              <button type="button" data-ambience="cosmos" aria-pressed="false"><svg aria-hidden="true" viewBox="0 0 24 24"><path d="M19.4 12a7.4 7.4 0 1 1-14.8 0 7.4 7.4 0 0 1 14.8 0ZM4.5 12c-6 5-3 7 7 3s14-10 6-8"/></svg>深空</button>
+            </div>
+          </section>
+          <section>
+            <div class="hud-row"><h3>快捷抵达</h3><button type="button" class="hud-return" data-teleport="spawn">回到入口廊道 ↗</button></div>
+            <div class="hud-floors">
+              <button type="button" data-teleport="0"><b>1F</b>迎宾中庭</button>
+              <button type="button" data-teleport="1"><b>2F</b>环形书廊</button>
+              <button type="button" data-teleport="2"><b>3F</b>穹顶观星</button>
+            </div>
+            <div class="hud-lift" role="group" aria-label="全景电梯目标楼层">
+              <span><svg aria-hidden="true" viewBox="0 0 24 24"><path d="M3 8l4-5 4 5M7 3v17m6-4 4 5 4-5m-4 5V4"/></svg>全景电梯</span>
+              <button type="button" data-elev-floor="0" aria-label="电梯前往 1F">1F</button>
+              <button type="button" data-elev-floor="1" aria-label="电梯前往 2F">2F</button>
+              <button type="button" data-elev-floor="2" aria-label="电梯前往 3F">3F</button>
+            </div>
+          </section>
+          <section class="hud-switches" aria-label="漫游选项">
+            <button id="sfx-toggle" type="button" aria-pressed="true">空间音效</button>
+            <button id="control" type="button" aria-pressed="true">星核动画</button>
+            <button id="radar-toggle" type="button" aria-pressed="true" aria-keyshortcuts="M">平面雷达<kbd>M</kbd></button>
+            <button id="perf-toggle" type="button" aria-pressed="false" aria-keyshortcuts="P">性能监测<kbd>P</kbd></button>
+          </section>
+          <footer>
+            <button id="shortcuts-toggle" type="button"><svg aria-hidden="true" viewBox="0 0 24 24"><path d="M4 5h16a2 2 0 0 1 2 2v10a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V7a2 2 0 0 1 2-2ZM6 9h.1M10 9h.1M14 9h.1M18 9h.1M6 12h.1M10 12h.1M14 12h.1M18 12h.1M8 15h8"/></svg>快捷键指南</button>
+            <button id="fullscreen" type="button"><svg aria-hidden="true" viewBox="0 0 24 24"><path d="M3 9V3h6m6 0h6v6m0 6v6h-6M9 21H3v-6"/></svg><span>切换全屏</span></button>
+          </footer>
         </div>
-        <div class="hud-drawer-section">
-          <p class="eyebrow">ELEVATOR / 全景电梯</p>
-          <div class="hud-floor-grid">
-            <button type="button" data-elev-floor="0">电梯 → 1F</button>
-            <button type="button" data-elev-floor="1">电梯 → 2F</button>
-            <button type="button" data-elev-floor="2">电梯 → 3F</button>
-          </div>
-        </div>
-        <div class="hud-drawer-section">
-          <p class="eyebrow">GRAPHICS & HUD / 画质与界面</p>
-          <div class="hud-quality-row" role="group" aria-label="3D 渲染画质预设">
-            <button type="button" data-quality="ultra" aria-pressed="false">超清</button>
-            <button type="button" data-quality="high" aria-pressed="false">高画质</button>
-            <button type="button" data-quality="balanced" aria-pressed="true">均衡</button>
-            <button type="button" data-quality="performance" aria-pressed="false">流畅节能</button>
-          </div>
-          <output id="scene-resolution" aria-label="场景渲染分辨率"></output>
-          <div class="hud-floor-grid" style="margin-top:7px;">
-            <button id="radar-toggle" type="button" aria-pressed="true">平面雷达：开 (M)</button>
-            <button id="perf-toggle" type="button" aria-pressed="false">性能监测：关 (P)</button>
-            <button id="shortcuts-toggle" type="button">快捷键指南 (?)</button>
-            <button id="fullscreen" type="button">切换全屏</button>
-          </div>
-        </div>
-        <div class="hud-drawer-section">
-          <p class="eyebrow">ENVIRONMENT / 氛围</p>
-          <div class="hud-floor-grid">
-            <button id="lighting" type="button" aria-pressed="false">灯光：星夜</button>
-            <button id="sfx-toggle" type="button" aria-pressed="false">空间音效：开</button>
-            <button id="control" type="button" aria-pressed="false">星核动画：运行中</button>
-          </div>
-        </div>
-        <p class="hud-help-note">操作提示：点击画面锁鼠标自由环顾（或按住左键拖动）；WASD 移动，Shift 轻跑；Ctrl+K / / 快速搜索；M 切换平面雷达；靠近椅子或书架按 E 交互。</p>
       </aside>
 
       <!-- Keyboard Shortcuts Modal (?) -->

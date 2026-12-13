@@ -280,6 +280,15 @@ def main() -> None:
                 check(page.evaluate('window.__sanctuary.getState().quality') == 'balanced', 'Graphics quality switches back to balanced mode')
                 page.click('#lighting')
                 check(page.locator('#lighting').get_attribute('aria-pressed') == 'true', 'Warm lighting toggle updates aria-pressed')
+                page.keyboard.press('ArrowRight')
+                check(page.locator('[data-ambience="cosmos"]').get_attribute('aria-pressed') == 'true',
+                      'Arrow keys switch lighting presets')
+                page.keyboard.press('Escape')
+                check(page.locator('#hud-drawer').is_hidden()
+                      and page.locator('#hud-menu-toggle').evaluate('(el) => document.activeElement === el'),
+                      'Escape closes settings and restores focus')
+                page.click('#hud-menu-toggle')
+                page.click('[data-ambience="night"]')
                 page.click('#hud-drawer-close')
 
                 # 4. Piano soundscape panel (lazy, no autoplay)

@@ -12,6 +12,7 @@ import { $, announce } from './dom';
 import { installMusicPlayer } from './music-player';
 import { LibraryClient } from './library-client';
 import { createFloorRadar } from './floor-radar';
+import { createSettingsDrawer } from './settings-drawer';
 import { createSpotlight, type SpotlightAction } from './spotlight';
 import type { createReader } from './reader';
 import type { createEpubReader } from './reader-epub';
@@ -91,8 +92,11 @@ function start() {
   let libraryBooksCache: LibraryBook[] = [];
   let hoveredInteractable: InteractableKind | null = null;
 
-  const hudDrawer = $('#hud-drawer');
-  const hudMenuToggle = $<HTMLButtonElement>('#hud-menu-toggle');
+  const settings = createSettingsDrawer(reducedMotion, open => {
+    if (open && document.pointerLockElement === canvas) document.exitPointerLock();
+    fps.clearInput();
+    invalidate();
+  });
   const reticle = $('#fps-reticle');
   const promptEl = $('#fps-prompt');
   const promptText = $('#fps-prompt-text');
@@ -116,7 +120,7 @@ function start() {
 
   let spotlight: ReturnType<typeof createSpotlight> | null = null;
   const anyReaderActive = () => !!reader?.active || !!epubReader?.active;
-  const uiBlockingFps = () => anyReaderActive() || !!libraryPanel?.active || !!spotlight?.active || shortcutsDialog.open || !hudDrawer.hidden;
+  const uiBlockingFps = () => anyReaderActive() || !!libraryPanel?.active || !!spotlight?.active || shortcutsDialog.open || settings.open;
   const invalidate = () => loop?.invalidate();
 
   world.setOnAssetReady(() => { rayDirty = true; invalidate(); });
@@ -127,6 +131,10 @@ function start() {
 
   function updateFloorHud(floorIndex: FloorIndex) {
     const spec = FLOORS[floorIndex];
+    for (const btn of document.querySelectorAll<HTMLButtonElement>('.hud-floors button')) {
+      if (btn.dataset.teleport === String(floorIndex)) btn.setAttribute('aria-current', 'location');
+      else btn.removeAttribute('aria-current');
+    }
     $('#hud-floor-code').textContent = spec.code;
     $('#hud-floor-name').textContent = spec.label.replace(/^[^·]+·\s*/u, '');
     $('#hud-floor-sub').textContent = spec.subtitle;
@@ -135,13 +143,6 @@ function start() {
   function closeAllReaders() {
     reader?.close();
     epubReader?.close();
-  }
-
-  function setDrawerOpen(open: boolean) {
-    hudDrawer.hidden = !open;
-    hudMenuToggle.setAttribute('aria-expanded', String(open));
-    if (open && document.pointerLockElement === canvas) document.exitPointerLock();
-    invalidate();
   }
 
   const fps = createFpsController({
@@ -253,7 +254,7 @@ function start() {
     if (document.pointerLockElement === canvas) document.exitPointerLock();
     fps.clearInput();
     closeAllReaders();
-    setDrawerOpen(false);
+    settings.setOpen(false);
     sfx.playBookPull();
 
     if (book.format === 'epub') {
@@ -302,7 +303,7 @@ function start() {
 
   async function openLibrary(previewId?: string) {
     if (document.pointerLockElement === canvas) document.exitPointerLock();
-    setDrawerOpen(false);
+    settings.setOpen(false);
     try {
       libraryLoading ??= import('./library-panel').then(({ installLibraryPanel }) => {
         libraryPanel = installLibraryPanel({
@@ -520,7 +521,6 @@ function start() {
     radar.setVisible(next);
     radarWidget.hidden = !next;
     radarToggleBtn.setAttribute('aria-pressed', String(next));
-    radarToggleBtn.textContent = next ? '平面雷达：开 (M)' : '平面雷达：关 (M)';
     invalidate();
   }
   radarToggleBtn.addEventListener('click', () => setRadarVisible(!radar.visible));
@@ -530,13 +530,15 @@ function start() {
     perfHudVisible = next;
     perfHud.hidden = !next;
     perfToggleBtn.setAttribute('aria-pressed', String(next));
-    perfToggleBtn.textContent = next ? '性能监测：开 (P)' : '性能监测：关 (P)';
+    perfFrameCount = 0;
+    perfLastSample = performance.now();
+    if (next) perfHud.textContent = '正在采样…';
     invalidate();
   }
   perfToggleBtn.addEventListener('click', () => setPerfHudVisible(!perfHudVisible));
 
   $('#shortcuts-toggle').addEventListener('click', () => {
-    setDrawerOpen(false);
+    settings.setOpen(false);
     if (!shortcutsDialog.open) shortcutsDialog.showModal();
   });
   $('#shortcuts-close').addEventListener('click', () => shortcutsDialog.close());
@@ -548,19 +550,20 @@ function start() {
     hearth: '暖炉',
     cosmos: '深空',
   };
+  const ambienceButtons = [...document.querySelectorAll<HTMLButtonElement>('[data-ambience]')];
   function setAmbiencePreset(next: AmbiencePreset) {
+    if (next === ambience) return;
     ambience = next;
     world.setAmbience(next);
-    lightingBtn.setAttribute('aria-pressed', String(next !== 'night'));
-    lightingBtn.textContent = `灯光：${AMBIENCE_LABELS[next]}`;
+    for (const btn of ambienceButtons) btn.setAttribute('aria-pressed', String(btn.dataset.ambience === next));
     seatAmbienceBtn.textContent = `氛围：${AMBIENCE_LABELS[next]}`;
+    announce('阅读氛围已切换为' + AMBIENCE_LABELS[next]);
     invalidate();
   }
   function cycleAmbience() {
     const idx = AMBIENCE_ORDER.indexOf(ambience);
     const next = AMBIENCE_ORDER[(idx + 1) % AMBIENCE_ORDER.length];
     setAmbiencePreset(next);
-    announce(`阅读氛围已切换为：${AMBIENCE_LABELS[next]}`);
   }
 
   function visitFloor(index: FloorIndex) {
@@ -613,7 +616,7 @@ function start() {
     onLocateBook: locateBookInSanctuary,
     onOpen: () => {
       if (document.pointerLockElement === canvas) document.exitPointerLock();
-      setDrawerOpen(false);
+      settings.setOpen(false);
       fps.clearInput();
     },
     onClose: () => {
@@ -628,8 +631,6 @@ function start() {
   });
   $('#spotlight-toggle').addEventListener('click', () => spotlight?.open());
   $('#library-toggle').addEventListener('click', () => { void openLibrary(); });
-  hudMenuToggle.addEventListener('click', () => setDrawerOpen(Boolean(hudDrawer.hidden)));
-  $('#hud-drawer-close').addEventListener('click', () => setDrawerOpen(false));
   $('#fps-wayfinder-clear').addEventListener('click', () => {
     wayfinder.clear();
     world.setHighlightedBook(null);
@@ -645,7 +646,7 @@ function start() {
   for (const btn of document.querySelectorAll<HTMLButtonElement>('[data-teleport]')) {
     btn.addEventListener('click', () => {
       const target = btn.dataset.teleport;
-      setDrawerOpen(false);
+      settings.setOpen(false);
       if (target === 'spawn') {
         const { x, y, z, yaw, pitch } = BUILDING.entrance;
         fps.teleportTo(x, y, z, yaw, pitch);
@@ -658,20 +659,20 @@ function start() {
   for (const btn of document.querySelectorAll<HTMLButtonElement>('[data-elev-floor]')) {
     btn.addEventListener('click', () => {
       const floorIndex = Number(btn.dataset.elevFloor) as FloorIndex;
-      setDrawerOpen(false);
+      settings.setOpen(false);
       sfx.playElevatorChime(false);
       world.callElevator(floorIndex);
       invalidate();
     });
   }
 
-  const lightingBtn = $<HTMLButtonElement>('#lighting');
-  lightingBtn.addEventListener('click', cycleAmbience);
+  for (const btn of ambienceButtons) {
+    btn.addEventListener('click', () => setAmbiencePreset(btn.dataset.ambience as AmbiencePreset));
+  }
 
   const sfxBtn = $<HTMLButtonElement>('#sfx-toggle');
   const syncSfxButton = () => {
-    sfxBtn.setAttribute('aria-pressed', String(sfx.muted));
-    sfxBtn.textContent = sfx.muted ? '空间音效：关' : '空间音效：开';
+    sfxBtn.setAttribute('aria-pressed', String(!sfx.muted));
   };
   syncSfxButton();
   sfxBtn.addEventListener('click', () => {
@@ -681,8 +682,7 @@ function start() {
 
   const motionBtn = $<HTMLButtonElement>('#control');
   const syncMotionButton = () => {
-    motionBtn.setAttribute('aria-pressed', String(paused));
-    motionBtn.textContent = paused ? '星核动画：已暂停' : '星核动画：运行中';
+    motionBtn.setAttribute('aria-pressed', String(!paused));
   };
   syncMotionButton();
   motionBtn.addEventListener('click', () => {
@@ -694,6 +694,10 @@ function start() {
   $('#fullscreen').addEventListener('click', () => {
     if (document.fullscreenElement) void document.exitFullscreen().catch(() => {});
     else void document.documentElement.requestFullscreen?.().catch(() => {});
+  });
+
+  document.addEventListener('fullscreenchange', () => {
+    $('#fullscreen span').textContent = document.fullscreenElement ? '退出全屏' : '切换全屏';
   });
 
   // Mobile touch pad bindings
@@ -740,14 +744,15 @@ function start() {
       setPerfHudVisible(!perfHudVisible);
       return;
     }
+    if (event.key === 'Tab' && (settings.open || target?.closest('button, a'))) return;
     if (event.key === 'Tab') {
       event.preventDefault();
       void openLibrary();
       return;
     }
-    if (event.key === 'Escape' && !hudDrawer.hidden) {
+    if (event.key === 'Escape' && settings.open) {
       event.preventDefault();
-      setDrawerOpen(false);
+      settings.setOpen(false);
     }
   });
 

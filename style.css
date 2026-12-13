@@ -25,7 +25,6 @@ button:focus-visible, a:focus-visible, canvas:focus-visible, select:focus-visibl
 
 #app {
   height: 100dvh;
-  min-height: 460px;
   position: relative;
   isolation: isolate;
   background: #050b12;
@@ -80,7 +79,7 @@ button:focus-visible, a:focus-visible, canvas:focus-visible, select:focus-visibl
   white-space: nowrap;
   box-shadow: 0 10px 28px rgba(0, 0, 0, 0.45);
 }
-.fps-prompt kbd, .hud-actions kbd {
+.fps-prompt kbd {
   display: inline-grid;
   place-items: center;
   min-width: 22px;
@@ -119,129 +118,18 @@ button:focus-visible, a:focus-visible, canvas:focus-visible, select:focus-visibl
   color: var(--cyan);
 }
 
-/* Minimal Floating Top HUD */
-.hud-top {
-  position: absolute;
-  top: 0;
-  left: 0;
-  right: 0;
-  z-index: 5;
-  padding: 14px 20px;
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 14px;
-  pointer-events: none;
+.fps-prompt, .fps-wayfinder-banner, .elevator-hud, .seat-hud {
+  width: max-content;
+  max-width: calc(100% - 24px);
 }
-.hud-floor-pill, .hud-actions { pointer-events: auto; }
-.hud-floor-pill {
-  display: flex;
-  align-items: center;
-  gap: 11px;
-  padding: 7px 14px;
-  border: 1px solid var(--line);
-  border-radius: 10px;
-  background: rgba(7, 17, 25, 0.72);
-  backdrop-filter: blur(14px);
+#fps-prompt-text, #fps-wayfinder-text {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
-.hud-floor-pill strong {
-  font: 600 18px ui-monospace, monospace;
-  color: var(--gold);
-  letter-spacing: 1px;
-}
-.hud-floor-pill span { display: block; font-size: 12px; font-weight: 500; color: #ebf5f3; }
-.hud-floor-pill small { display: block; font-size: 10px; color: var(--muted); margin-top: 2px; }
-
-.hud-actions { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
-.hud-actions button, .hud-actions a {
-  min-height: 36px;
-  padding: 0 12px;
-  border: 1px solid var(--line);
-  border-radius: 8px;
-  background: rgba(9, 22, 32, 0.76);
-  backdrop-filter: blur(14px);
-  color: #d6e7e4;
-  font-size: 12px;
-  text-decoration: none;
-  display: inline-flex;
-  align-items: center;
-  gap: 7px;
-  transition: border-color 0.15s, color 0.15s, background 0.15s;
-}
-.hud-actions button:hover, .hud-actions a:hover, .hud-actions button[aria-expanded="true"] {
-  border-color: rgba(143, 236, 227, 0.65);
-  color: var(--cyan);
-  background: rgba(18, 43, 54, 0.9);
-}
-.hud-actions #hud-continue-reading, .seat-hud #seat-continue-reading {
-  border-color: rgba(235, 189, 114, 0.55);
-  background: rgba(38, 28, 16, 0.82);
-  color: #f6dca8;
-}
-.hud-actions #hud-continue-reading:hover, .seat-hud #seat-continue-reading:hover {
-  border-color: rgba(246, 206, 132, 0.88);
-  background: rgba(56, 40, 20, 0.92);
-  color: #ffe9be;
-}
-
-/* On-Demand Space Control Drawer */
-.hud-drawer {
-  position: absolute;
-  top: 66px;
-  right: 20px;
-  z-index: 8;
-  width: min(360px, calc(100vw - 28px));
-  max-height: calc(100dvh - 86px);
-  overflow-y: auto;
-  padding: 16px;
-  border: 1px solid rgba(143, 236, 227, 0.34);
-  border-radius: 11px;
-  background: linear-gradient(155deg, rgba(14, 34, 44, 0.96), rgba(6, 17, 25, 0.96));
-  box-shadow: 0 22px 70px rgba(0, 0, 0, 0.65);
-  backdrop-filter: blur(22px);
-}
-.hud-drawer-head { display: flex; align-items: center; justify-content: space-between; margin-bottom: 14px; }
-.hud-drawer-head strong { font-size: 14px; font-weight: 540; letter-spacing: 0.5px; }
-.hud-drawer-head button { width: 32px; height: 32px; border-radius: 50%; border: 1px solid var(--line); background: #10242f; font-size: 18px; }
-.hud-drawer-section { margin-bottom: 14px; }
+#fps-wayfinder-clear { flex-shrink: 0; }
+#app:has(.seat-hud:not([hidden])) :is(.radar-widget, .touch-walk-pad) { display: none; }
 .eyebrow { font-family: ui-monospace, Consolas, monospace; letter-spacing: 1.8px; font-size: 9px; color: var(--gold); margin: 0 0 8px; }
-.hud-floor-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 7px; }
-.hud-floor-grid button {
-  min-height: 36px;
-  padding: 6px 10px;
-  border: 1px solid var(--line);
-  border-radius: 6px;
-  background: rgba(14, 33, 44, 0.85);
-  color: #d6e7e5;
-  font-size: 12px;
-  text-align: center;
-}
-.hud-floor-grid button:hover, .hud-floor-grid button[aria-pressed="true"] {
-  border-color: var(--cyan);
-  color: var(--cyan);
-  background: rgba(23, 56, 66, 0.92);
-}
-.hud-quality-row {
-  display: grid;
-  grid-template-columns: repeat(4, minmax(0, 1fr));
-  gap: 6px;
-}
-.hud-quality-row button {
-  min-height: 34px;
-  padding: 5px 8px;
-  border: 1px solid var(--line);
-  border-radius: 6px;
-  background: rgba(14, 33, 44, 0.85);
-  color: #d6e7e5;
-  font-size: 12px;
-}
-.hud-quality-row button:hover,
-.hud-quality-row button[aria-pressed="true"] {
-  border-color: var(--cyan);
-  color: var(--cyan);
-  background: rgba(23, 56, 66, 0.95);
-}
-
 /* Architectural Floor Radar & Telemetry Pill */
 .radar-widget {
   position: absolute;
@@ -394,7 +282,6 @@ button:focus-visible, a:focus-visible, canvas:focus-visible, select:focus-visibl
   .radar-widget { width: 112px; height: 112px; right: 10px; bottom: 10px; }
   #floor-radar { width: 112px; height: 112px; }
 }
-.hud-help-note { margin: 8px 0 0; padding-top: 10px; border-top: 1px solid var(--line); font-size: 11px; line-height: 1.65; color: var(--muted); }
 
 /* Contextual Bottom Pills (Elevator / Seated Reading) */
 .elevator-hud, .seat-hud {
@@ -414,6 +301,7 @@ button:focus-visible, a:focus-visible, canvas:focus-visible, select:focus-visibl
   font-size: 12px;
   box-shadow: 0 14px 40px rgba(0, 0, 0, 0.55);
 }
+.seat-hud, .elevator-hud { flex-wrap: wrap; justify-content: center; white-space: nowrap; border-radius: 22px; }
 .elevator-hud span, .seat-hud span { color: var(--gold); font-weight: 500; margin-right: 4px; }
 .elevator-hud button, .seat-hud button {
   min-height: 34px;
@@ -1124,11 +1012,16 @@ html[data-reading][data-pdf-filter="night"] .clean-pdf-page canvas {
 @keyframes spin { to { transform: rotate(360deg); } }
 #error, .no-script { position: absolute; z-index: 25; inset: 35% 15% auto; padding: 22px 26px; background: #13212b; border: 1px solid #aa8461; border-radius: 8px; line-height: 1.8; font-size: 14px; }
 
+@media (max-width: 610px) {
+  .seat-hud, .elevator-hud { bottom: 12px; padding: 9px; gap: 5px; }
+  .seat-hud button, .elevator-hud button { padding: 0 8px; }
+  .fps-wayfinder-banner { top: 52px; }
+  #app:has(.fps-wayfinder-banner:not([hidden])) #hud-continue-reading { display: none; }
+}
+@media (pointer: coarse) and (max-width: 760px) {
+  .elevator-hud { bottom: 128px; }
+}
 @media (max-width: 760px) {
-  .hud-top { padding: 10px 12px; }
-  .hud-floor-pill small { display: none; }
-  .hud-actions kbd { display: none; }
-  .hud-actions button, .hud-actions a { padding: 0 9px; font-size: 11px; }
   #reader-credit { display: none; }
   .reader-links { display: none; }
   .reader-header { padding: 0 10px; }
