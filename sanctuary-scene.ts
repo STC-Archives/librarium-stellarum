@@ -1,4 +1,5 @@
 import * as THREE from 'three';
+import { createStaticInstances } from './static-instances';
 import { RoomEnvironment } from 'three/addons/environments/RoomEnvironment.js';
 import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js';
 import {
@@ -235,6 +236,7 @@ export function createSanctuaryScene({ renderer }: { renderer: THREE.WebGLRender
 
   // Local HDR IBL loaded asynchronously after first frame so startup never blocks on synchronous PMREM baking.
   // RoomEnvironment is built lazily ONLY if the local HDR asset fails to load.
+  const instances = createStaticInstances(scene);
   const assets = createAssetPipeline(renderer);
   resources.add(assets);
 
@@ -442,6 +444,11 @@ export function createSanctuaryScene({ renderer }: { renderer: THREE.WebGLRender
   const keyLight = new THREE.DirectionalLight('#f4f7fc', 3.25);
   keyLight.position.set(16, 36, 14);
   keyLight.castShadow = true;
+  // Only the static shell and furniture cast shadows. Re-bake after each new
+  // set of furniture arrives, not when the eye, elevator or star moves.
+  keyLight.shadow.autoUpdate = false;
+  keyLight.shadow.needsUpdate = true;
+  resources.add(keyLight.shadow);
   keyLight.shadow.mapSize.set(2048, 2048);
   keyLight.shadow.camera.near = 4;
   keyLight.shadow.camera.far = 78;
@@ -1156,17 +1163,17 @@ export function createSanctuaryScene({ renderer }: { renderer: THREE.WebGLRender
   scene.add(nameplateInstanced, trimInstanced);
 
   function mountInstancedBatches(batches: MergedBatch[], anchors: THREE.Object3D[], castShadow = false) {
+    if (castShadow) keyLight.shadow.needsUpdate = true;
     for (const batch of batches) {
       const inst = new THREE.InstancedMesh(batch.geometry, batch.material, anchors.length);
-      inst.castShadow = castShadow;
+      inst.castShadow = castShadow && !batch.material.transparent;
       inst.receiveShadow = true;
       anchors.forEach((anchor, i) => {
         anchor.updateMatrixWorld(true);
         inst.setMatrixAt(i, anchor.matrixWorld);
       });
       inst.instanceMatrix.needsUpdate = true;
-      inst.computeBoundingSphere();
-      scene.add(inst);
+      instances.add(inst);
     }
   }
 
@@ -1175,7 +1182,7 @@ export function createSanctuaryScene({ renderer }: { renderer: THREE.WebGLRender
   }
 
   void assets.loadGltf('assets/models/sci-fi-bookshelf.glb').then(gltf => {
-    if (!gltf) return;
+    if (!gltf || sceneDisposed) return;
     const batches = buildMergedGltfBatches(gltf.scene, maps, (mat, meshName) => {
       if (mat.emissiveIntensity > 1.0 || meshName.includes('Led') || meshName.includes('Strip')) {
         mat.emissiveIntensity = Math.min(mat.emissiveIntensity, 0.85);
@@ -1878,8 +1885,10 @@ export function createSanctuaryScene({ renderer }: { renderer: THREE.WebGLRender
 
   function setShadowsEnabled(enabled: boolean) {
     keyLight.castShadow = enabled;
+    if (enabled) keyLight.shadow.needsUpdate = true;
   }
 
+  const dirtyChunks = new Set<number>();
   function update(dt: number, paused: boolean): boolean {
     let dirty = false;
 
@@ -1911,7 +1920,7 @@ export function createSanctuaryScene({ renderer }: { renderer: THREE.WebGLRender
       }
     }
 
-    const dirtyChunks = new Set<number>();
+    dirtyChunks.clear();
     for (const item of shelfBooks) {
       const isHovered = item.slotId === hoveredSlotId;
       const isTargeted = highlightedBookId !== null && item.book?.id === highlightedBookId;
@@ -1961,6 +1970,9 @@ export function createSanctuaryScene({ renderer }: { renderer: THREE.WebGLRender
     colliderGeometries,
     interactableMeshes,
     pickInteractable,
+    prepareView(camera: THREE.Camera) {
+      instances.prepare(camera, keyLight.castShadow && keyLight.shadow.needsUpdate);
+    },
     getElevatorState,
     callElevator,
     setOnElevatorArrive(cb: () => void) { onElevatorArrive = cb; },
@@ -1988,6 +2000,7 @@ export function createSanctuaryScene({ renderer }: { renderer: THREE.WebGLRender
       }
       clearPhysicalBooks();
       scene.traverse(obj => {
+        if (obj instanceof THREE.InstancedMesh) resources.add(obj);
         const { geometry, material } = obj as Partial<THREE.Mesh>;
         if (geometry && geometry !== UNIT_BOX) resources.add(geometry);
         for (const m of Array.isArray(material) ? material : material ? [material] : []) resources.add(m);

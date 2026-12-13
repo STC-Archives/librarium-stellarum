@@ -7,7 +7,7 @@
     "build": "node scripts/copy-pdf-assets.mjs && vite build",
     "preview": "vite preview --host 127.0.0.1 --port 4178 --strictPort",
     "test": "python3 tests/check_scene.py",
-    "test:render": "node --test tests/render-loop.test.ts tests/fps-controller.test.ts",
+    "test:render": "node --test tests/render-loop.test.ts tests/static-instances.test.ts tests/fps-controller.test.ts",
     "typecheck": "tsc --noEmit && tsc --noEmit -p tsconfig.server.json",
     "start": "node server/main.ts",
     "test:library": "node --test tests/library.test.ts"

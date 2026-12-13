@@ -753,6 +753,7 @@ function start() {
         }
         elevatorHud.hidden = !world.getElevatorState().inside(fps.getPosition()) || uiBlockingFps();
         updateReticleRaycast();
+        world.prepareView(camera);
         renderer.info.autoReset = false;
         renderer.info.reset();
         if (quality === 'performance') {
