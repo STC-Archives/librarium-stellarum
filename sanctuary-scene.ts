@@ -1,6 +1,10 @@
 import * as THREE from 'three';
 import { RoomEnvironment } from 'three/addons/environments/RoomEnvironment.js';
 import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js';
+import {
+  buildSpineAtlas, createDeskBookGeometry, createVolumeGeometry, makeDeskCover,
+  paintNameplateAtlas, PLATE_HEIGHT, PLATE_WIDTH, useAtlasRects,
+} from './book-textures';
 import { createAssetPipeline } from './assets-loader';
 import { createProceduralMaps, type ProceduralMaterialMaps } from './procedural-textures';
 import {
@@ -30,12 +34,11 @@ export type AmbiencePreset = 'night' | 'hearth' | 'cosmos';
 
 type DeskBookEntry = {
   slotId: string;
-  mesh: THREE.Mesh;
+  mesh: THREE.Mesh<THREE.BoxGeometry, THREE.MeshStandardMaterial>;
   baseY: number;
   pullAmount: number;
   book?: LibraryBook;
   worldPos: THREE.Vector3;
-  materials: THREE.Material[];
 };
 
 type ShelfBookEntry = {
@@ -57,11 +60,7 @@ type ShelfBookEntry = {
 };
 
 type ShelfBookChunk = {
-  bodyInstanced: THREE.InstancedMesh;
-  spineInstanced: THREE.InstancedMesh;
-  bodyMaterial: THREE.MeshStandardMaterial;
-  spineMaterial: THREE.MeshStandardMaterial;
-  spineGeometry: THREE.BufferGeometry;
+  bodyInstanced: THREE.InstancedMesh<THREE.BoxGeometry, THREE.MeshStandardMaterial>;
   atlas: THREE.CanvasTexture;
   entries: ShelfBookEntry[];
 };
@@ -74,159 +73,6 @@ type MergedBatch = {
 const TAU = Math.PI * 2;
 const SPINE_PALETTE = ['#2b545e', '#324861', '#5a4332', '#3c4c47', '#5b3940', '#484d69', '#2b4a42', '#64543d'];
 const UNIT_BOX = new THREE.BoxGeometry(1, 1, 1);
-
-function makeFallbackCoverTexture(title: string, author: string, accent: string, bg: string): THREE.CanvasTexture {
-  const canvas = document.createElement('canvas');
-  canvas.width = 256;
-  canvas.height = 360;
-  const ctx = canvas.getContext('2d')!;
-  ctx.fillStyle = bg;
-  ctx.fillRect(0, 0, 256, 360);
-  ctx.strokeStyle = accent;
-  ctx.lineWidth = 3;
-  ctx.strokeRect(14, 14, 228, 332);
-  ctx.textAlign = 'center';
-  ctx.fillStyle = accent;
-  ctx.font = '12px monospace';
-  ctx.fillText('ASTRAL ARCHIVE', 128, 48);
-  ctx.fillStyle = '#edf5f2';
-  ctx.font = '600 22px "PingFang SC", "Microsoft YaHei", sans-serif';
-  const lines = (title || '藏书').slice(0, 24).match(/.{1,8}/gu) ?? [title];
-  lines.forEach((line, i) => ctx.fillText(line, 128, 136 + i * 32));
-  if (author) {
-    ctx.fillStyle = '#b4cbc8';
-    ctx.font = '14px "PingFang SC", "Microsoft YaHei", sans-serif';
-    ctx.fillText(author.slice(0, 18), 128, 304);
-  }
-  const texture = new THREE.CanvasTexture(canvas);
-  texture.colorSpace = THREE.SRGBColorSpace;
-  return texture;
-}
-
-/**
- * Draws all 15 shelf bay nameplates into one single 512x1200 CanvasTexture atlas
- * (15 rows of 512x80), eliminating 14 textures and 14 draw calls.
- */
-function paintNameplateAtlas(
-  ctx: CanvasRenderingContext2D,
-  entries: Array<{ label: string; sublabel: string; accent: string }>,
-) {
-  const rowH = 80;
-  const width = 512;
-  ctx.fillStyle = '#0c1b24';
-  ctx.fillRect(0, 0, width, rowH * entries.length);
-  entries.forEach((entry, idx) => {
-    const oy = idx * rowH;
-    ctx.fillStyle = entry.accent;
-    ctx.fillRect(14, oy + 14, 5, 52);
-    ctx.fillStyle = '#eaf4f2';
-    ctx.font = '600 26px "PingFang SC", "Microsoft YaHei", sans-serif';
-    ctx.fillText(entry.label.slice(0, 18), 32, oy + 42);
-    ctx.fillStyle = entry.accent;
-    ctx.font = '15px monospace';
-    ctx.fillText(entry.sublabel.slice(0, 32), 32, oy + 66);
-  });
-}
-
-/**
- * Packs up to 128 vertical book spines into one 1024x2048 CanvasTexture atlas
- * (16 columns x 8 rows, 64x256 per spine), cutting 720-book texture count from 1,440 to 1.
- */
-function buildSpineAtlas(
-  entries: Array<{ title: string; author: string; accent: string; bg: string; progress?: number; notes?: number }>,
-): { texture: THREE.CanvasTexture; uvRects: Float32Array } {
-  const cols = 16;
-  const rows = 8;
-  const maxSlots = cols * rows;
-  const cellW = 64;
-  const cellH = 256;
-  const width = cols * cellW;
-  const height = rows * cellH;
-  const canvas = document.createElement('canvas');
-  canvas.width = width;
-  canvas.height = height;
-  const ctx = canvas.getContext('2d')!;
-  ctx.fillStyle = '#1b3540';
-  ctx.fillRect(0, 0, width, height);
-
-  const uniqueCount = Math.min(entries.length, maxSlots);
-  for (let i = 0; i < uniqueCount; i++) {
-    const item = entries[i];
-    const col = i % cols;
-    const row = Math.floor(i / cols);
-    const ox = col * cellW;
-    const oy = row * cellH;
-
-    ctx.fillStyle = item.bg;
-    ctx.fillRect(ox, oy, cellW, cellH);
-    ctx.fillStyle = 'rgba(255,255,255,0.08)';
-    ctx.fillRect(ox, oy, 6, cellH);
-    ctx.fillStyle = 'rgba(0,0,0,0.25)';
-    ctx.fillRect(ox + cellW - 7, oy, 7, cellH);
-    ctx.fillStyle = item.accent;
-    ctx.fillRect(ox + 5, oy + 16, cellW - 10, 6);
-    ctx.fillRect(ox + 5, oy + cellH - 22, cellW - 10, 6);
-
-    // Living personal imprint: golden bottom progress ribbon + luminous annotation pips
-    const prog = THREE.MathUtils.clamp(item.progress ?? 0, 0, 1);
-    if (prog > 0) {
-      ctx.fillStyle = 'rgba(0,0,0,0.35)';
-      ctx.fillRect(ox + 7, oy + cellH - 13, cellW - 14, 5);
-      ctx.fillStyle = prog >= 0.98 ? '#7ce8c2' : '#f4c26b';
-      ctx.fillRect(ox + 7, oy + cellH - 13, Math.max(4, Math.round((cellW - 14) * prog)), 5);
-    }
-    const noteCount = Math.min(5, Math.max(0, item.notes ?? 0));
-    if (noteCount > 0) {
-      ctx.fillStyle = '#ffe29a';
-      for (let d = 0; d < noteCount; d++) {
-        ctx.beginPath();
-        ctx.arc(ox + 12 + d * 10, oy + 9, 2.6, 0, TAU);
-        ctx.fill();
-      }
-    }
-
-    ctx.save();
-    ctx.translate(ox + cellW / 2, oy + cellH / 2);
-    ctx.rotate(Math.PI / 2);
-    ctx.textAlign = 'center';
-    ctx.textBaseline = 'middle';
-    ctx.fillStyle = '#edf5f2';
-    ctx.font = '600 15px "PingFang SC", "Microsoft YaHei", sans-serif';
-    const clean = item.title.length > 13 ? `${item.title.slice(0, 12)}…` : item.title;
-    ctx.fillText(clean, 0, -4);
-    if (item.author) {
-      ctx.fillStyle = item.accent;
-      ctx.font = '10px "PingFang SC", "Microsoft YaHei", sans-serif';
-      ctx.fillText(item.author.slice(0, 12), 0, 14);
-    }
-    ctx.restore();
-  }
-
-  const uvRects = new Float32Array(entries.length * 4);
-  const invCols = 1 / cols;
-  const invRows = 1 / rows;
-  const padU = 1 / width;
-  const padV = 1 / height;
-  for (let i = 0; i < entries.length; i++) {
-    const slot = i % Math.max(1, uniqueCount);
-    const col = slot % cols;
-    const row = Math.floor(slot / cols);
-    // Canvas Y=0 is top; WebGL texture V=1 is top (flipY = true default on CanvasTexture).
-    const u0 = col * invCols + padU;
-    const v0 = 1 - (row + 1) * invRows + padV;
-    uvRects[i * 4] = u0;
-    uvRects[i * 4 + 1] = v0;
-    uvRects[i * 4 + 2] = invCols - padU * 2;
-    uvRects[i * 4 + 3] = invRows - padV * 2;
-  }
-
-  const texture = new THREE.CanvasTexture(canvas);
-  texture.colorSpace = THREE.SRGBColorSpace;
-  texture.generateMipmaps = false;
-  texture.minFilter = THREE.LinearFilter;
-  texture.needsUpdate = true;
-  return { texture, uvRects };
-}
 
 /**
  * Builds an annular floor slab with rectangular cutouts for stair openings and elevator shafts.
@@ -382,7 +228,7 @@ export function createSanctuaryScene({ renderer }: { renderer: THREE.WebGLRender
   const interactableMeshes: THREE.Object3D[] = [];
   const deskBooks: DeskBookEntry[] = [];
   const shelfBooks: ShelfBookEntry[] = [];
-  const bookTextures = new Set<THREE.Texture>();
+  const bookTextures = new Set<THREE.CanvasTexture>();
 
   const maps = createProceduralMaps(renderer.capabilities.getMaxAnisotropy());
   resources.add(maps);
@@ -508,7 +354,6 @@ export function createSanctuaryScene({ renderer }: { renderer: THREE.WebGLRender
     emissiveIntensity: 1.48,
     roughness: 0.3,
   });
-  const matPaper = new THREE.MeshStandardMaterial({ color: '#ddd6c5', roughness: 0.88, metalness: 0.0 });
   const matCollider = new THREE.MeshBasicMaterial({ visible: false });
   resources.add(matCollider);
 
@@ -1264,13 +1109,13 @@ export function createSanctuaryScene({ renderer }: { renderer: THREE.WebGLRender
 
   // Pack all 15 shelf nameplates into 1 atlas texture + 1 InstancedMesh, and all 15 trims into 1 InstancedMesh!
   const nameplateCanvas = document.createElement('canvas');
-  nameplateCanvas.width = 512;
-  nameplateCanvas.height = 80 * BOOKSHELVES.length;
+  nameplateCanvas.width = PLATE_WIDTH;
+  nameplateCanvas.height = PLATE_HEIGHT * BOOKSHELVES.length;
   const nameplateCtx = nameplateCanvas.getContext('2d')!;
   const nameplateAtlas = new THREE.CanvasTexture(nameplateCanvas);
   nameplateAtlas.colorSpace = THREE.SRGBColorSpace;
-  nameplateAtlas.generateMipmaps = false;
-  nameplateAtlas.minFilter = THREE.LinearFilter;
+  const textAnisotropy = Math.min(8, renderer.capabilities.getMaxAnisotropy());
+  nameplateAtlas.anisotropy = textAnisotropy;
   resources.add(nameplateAtlas);
 
   const plateUvRects = new Float32Array(BOOKSHELVES.length * 4);
@@ -1281,18 +1126,10 @@ export function createSanctuaryScene({ renderer }: { renderer: THREE.WebGLRender
     plateUvRects[i * 4 + 2] = 1;
     plateUvRects[i * 4 + 3] = invBayCount;
   }
-  const plateGeo = new THREE.PlaneGeometry(1.36, 0.17);
+  const plateGeo = new THREE.PlaneGeometry(1.88, 0.286);
   plateGeo.setAttribute('aUvRect', new THREE.InstancedBufferAttribute(plateUvRects, 4));
   const plateMat = new THREE.MeshBasicMaterial({ map: nameplateAtlas });
-  plateMat.customProgramCacheKey = () => 'instanced-nameplate-atlas-v2';
-  plateMat.onBeforeCompile = shader => {
-    shader.vertexShader = shader.vertexShader
-      .replace('#include <common>', '#include <common>\nattribute vec4 aUvRect;')
-      .replace(
-        '#include <uv_vertex>',
-        '#include <uv_vertex>\n#ifdef USE_MAP\n  vMapUv = aUvRect.xy + MAP_UV * aUvRect.zw;\n#endif',
-      );
-  };
+  useAtlasRects(plateMat);
   resources.add(plateGeo);
   resources.add(plateMat);
 
@@ -1302,7 +1139,7 @@ export function createSanctuaryScene({ renderer }: { renderer: THREE.WebGLRender
   resources.add(trimGeo);
   resources.add(trimMat);
   const trimInstanced = new THREE.InstancedMesh(trimGeo, trimMat, BOOKSHELVES.length);
-  const plateOffsetMat = new THREE.Matrix4().makeTranslation(0, 2.84, 0.395);
+  const plateOffsetMat = new THREE.Matrix4().makeTranslation(0, 2.92, 0.395);
   const trimOffsetMat = new THREE.Matrix4().makeTranslation(0, 2.73, 0.36);
   const instTempMat = new THREE.Matrix4();
   const trimTempColor = new THREE.Color('#3b6d72');
@@ -1534,8 +1371,19 @@ export function createSanctuaryScene({ renderer }: { renderer: THREE.WebGLRender
   const bookSlotMap = new Map<string, { floor: FloorIndex; position: THREE.Vector3; label: string }>();
   const shelfBookChunks: ShelfBookChunk[] = [];
   let decorativeBooksInstanced: THREE.InstancedMesh | null = null;
-  let decorativeBooksMaterial: THREE.Material | null = null;
+  const archiveAtlas = buildSpineAtlas([
+    '#23494a', '#583d35', '#403544', '#685134', '#263c50', '#374939',
+    '#50343b', '#384150', '#422f29', '#455550', '#714b39', '#293d3b',
+  ].map(bg => ({ bg, title: '', author: '', accent: '#b49562' })), true);
+  const archiveMaterial = new THREE.MeshStandardMaterial({
+    map: archiveAtlas.texture, roughness: 0.78, metalness: 0.03,
+  });
+  useAtlasRects(archiveMaterial);
+  resources.add(archiveMaterial);
+  resources.add(archiveAtlas.texture);
   const SPINES_PER_ATLAS = 128;
+  const deskBookGeometry = createDeskBookGeometry();
+  resources.add(deskBookGeometry);
 
   const bookTempMat = new THREE.Matrix4();
   const bookLocalMat = new THREE.Matrix4();
@@ -1546,37 +1394,27 @@ export function createSanctuaryScene({ renderer }: { renderer: THREE.WebGLRender
   function setShelfBookMatrix(entry: ShelfBookEntry) {
     const chunk = shelfBookChunks[entry.chunkIndex];
     if (!chunk) return;
-    const z = entry.baseLocalZ + entry.pullAmount * 0.16;
-
-    // Body box
-    bookPos.set(entry.localX, entry.localY, z);
+    // Lift over the GLB's 65 mm glass guard before the spine crosses it.
+    const lift = THREE.MathUtils.smoothstep(entry.pullAmount, 0, 0.40) * 0.069;
+    const z = entry.baseLocalZ + entry.pullAmount ** 2 * 0.16;
+    bookPos.set(entry.localX, entry.localY + lift, z);
     bookScale.set(entry.thickness, entry.height, entry.depth);
     bookLocalMat.compose(bookPos, bookQuat, bookScale);
     bookTempMat.multiplyMatrices(entry.anchorMatrix, bookLocalMat);
     chunk.bodyInstanced.setMatrixAt(entry.localIndex, bookTempMat);
-
-    // Outward spine label plane flush with +Z face of book
-    bookPos.set(entry.localX, entry.localY, z + entry.depth * 0.5 + 0.0015);
-    bookScale.set(entry.thickness * 0.96, entry.height * 0.96, 1);
-    bookLocalMat.compose(bookPos, bookQuat, bookScale);
-    bookTempMat.multiplyMatrices(entry.anchorMatrix, bookLocalMat);
-    chunk.spineInstanced.setMatrixAt(entry.localIndex, bookTempMat);
   }
 
   function clearPhysicalBooks() {
     if (decorativeBooksInstanced) {
       decorativeBooksInstanced.removeFromParent();
+      decorativeBooksInstanced.geometry.dispose();
       decorativeBooksInstanced.dispose();
       decorativeBooksInstanced = null;
-    }
-    if (decorativeBooksMaterial) {
-      decorativeBooksMaterial.dispose();
-      decorativeBooksMaterial = null;
     }
     for (const entry of deskBooks) {
       const idx = interactableMeshes.indexOf(entry.mesh);
       if (idx !== -1) interactableMeshes.splice(idx, 1);
-      for (const m of entry.materials) m.dispose();
+      entry.mesh.material.dispose();
       entry.mesh.removeFromParent();
     }
     deskBooks.length = 0;
@@ -1584,11 +1422,8 @@ export function createSanctuaryScene({ renderer }: { renderer: THREE.WebGLRender
     for (const chunk of shelfBookChunks) {
       chunk.bodyInstanced.removeFromParent();
       chunk.bodyInstanced.dispose();
-      chunk.spineInstanced.removeFromParent();
-      chunk.spineInstanced.dispose();
-      chunk.spineGeometry.dispose();
-      chunk.spineMaterial.dispose();
-      chunk.bodyMaterial.dispose();
+      chunk.bodyInstanced.geometry.dispose();
+      chunk.bodyInstanced.material.dispose();
       chunk.atlas.dispose();
     }
     shelfBookChunks.length = 0;
@@ -1599,17 +1434,16 @@ export function createSanctuaryScene({ renderer }: { renderer: THREE.WebGLRender
     bookSlotMap.clear();
   }
 
-  function loadCoverIntoMaterial(url: string, material: THREE.MeshStandardMaterial) {
+  function loadDeskCover(url: string, texture: THREE.CanvasTexture) {
     const img = new Image();
     img.decoding = 'async';
     img.onload = () => {
-      if (sceneDisposed) return;
-      const tex = new THREE.Texture(img);
-      tex.colorSpace = THREE.SRGBColorSpace;
-      tex.needsUpdate = true;
-      bookTextures.add(tex);
-      material.map = tex;
-      material.needsUpdate = true;
+      if (sceneDisposed || !bookTextures.has(texture)) return;
+      const ctx = (texture.image as HTMLCanvasElement).getContext('2d')!;
+      ctx.fillStyle = '#fff';
+      ctx.fillRect(0, 16, 256, 360);
+      ctx.drawImage(img, 0, 16, 256, 360);
+      texture.needsUpdate = true;
       onAssetReady?.();
     };
     img.src = url;
@@ -1639,52 +1473,30 @@ export function createSanctuaryScene({ renderer }: { renderer: THREE.WebGLRender
   ) {
     if (specs.length === 0) return;
 
-    const tempColor = new THREE.Color();
     for (let offset = 0; offset < specs.length; offset += SPINES_PER_ATLAS) {
       const slice = specs.slice(offset, offset + SPINES_PER_ATLAS);
       const chunkIndex = shelfBookChunks.length;
       const { texture, uvRects } = buildSpineAtlas(slice);
+      texture.anisotropy = textAnisotropy;
 
       const bodyMaterial = new THREE.MeshStandardMaterial({
-        color: '#ffffff',
-        roughness: 0.68,
+        map: texture,
+        emissive: '#ffffff',
+        emissiveMap: texture,
+        emissiveIntensity: 0.38,
+        roughness: 0.64,
         metalness: 0.04,
         bumpMap: maps.clothBump,
-        bumpScale: 0.014,
+        bumpScale: 0.008,
       });
-
-      const spineMaterial = new THREE.MeshStandardMaterial({
-        map: texture,
-        roughness: 0.52,
-        metalness: 0.06,
-        bumpMap: maps.clothBump,
-        bumpScale: 0.012,
-      });
-      spineMaterial.customProgramCacheKey = () => 'instanced-spine-atlas-v2';
-      spineMaterial.onBeforeCompile = shader => {
-        shader.vertexShader = shader.vertexShader
-          .replace('#include <common>', '#include <common>\nattribute vec4 aUvRect;')
-          .replace(
-            '#include <uv_vertex>',
-            '#include <uv_vertex>\n#ifdef USE_MAP\n  vMapUv = aUvRect.xy + MAP_UV * aUvRect.zw;\n#endif',
-          );
-      };
-
-      const spineGeometry = new THREE.PlaneGeometry(1, 1);
-      spineGeometry.setAttribute('aUvRect', new THREE.InstancedBufferAttribute(uvRects, 4));
-
-      const bodyInstanced = new THREE.InstancedMesh(UNIT_BOX, bodyMaterial, slice.length);
+      useAtlasRects(bodyMaterial);
+      const bodyInstanced = new THREE.InstancedMesh(createVolumeGeometry(uvRects), bodyMaterial, slice.length);
       bodyInstanced.receiveShadow = true;
-      const spineInstanced = new THREE.InstancedMesh(spineGeometry, spineMaterial, slice.length);
-      spineInstanced.receiveShadow = true;
+      bodyInstanced.instanceMatrix.setUsage(THREE.DynamicDrawUsage);
 
       const chunkEntries: ShelfBookEntry[] = [];
       const chunk: ShelfBookChunk = {
         bodyInstanced,
-        spineInstanced,
-        bodyMaterial,
-        spineMaterial,
-        spineGeometry,
         atlas: texture,
         entries: chunkEntries,
       };
@@ -1711,16 +1523,13 @@ export function createSanctuaryScene({ renderer }: { renderer: THREE.WebGLRender
         chunkEntries.push(entry);
         shelfBooks.push(entry);
         setShelfBookMatrix(entry);
-        tempColor.set(s.bg);
-        bodyInstanced.setColorAt(localIndex, tempColor);
       });
 
       bodyInstanced.instanceMatrix.needsUpdate = true;
-      if (bodyInstanced.instanceColor) bodyInstanced.instanceColor.needsUpdate = true;
-      spineInstanced.instanceMatrix.needsUpdate = true;
       bodyInstanced.computeBoundingSphere();
-      spineInstanced.computeBoundingSphere();
-      scene.add(bodyInstanced, spineInstanced);
+      // A lone book can move beyond the original sphere when pulled out.
+      bodyInstanced.boundingSphere!.radius += 0.18;
+      scene.add(bodyInstanced);
     }
   }
 
@@ -1759,9 +1568,13 @@ export function createSanctuaryScene({ renderer }: { renderer: THREE.WebGLRender
         trimInstanced.setColorAt(idx, trimTempColor);
         return { label: assigned.colName, sublabel: assigned.partLabel, accent: assigned.accent };
       }
-      trimTempColor.set('#2c4b52');
+      const exhibit = !books.length ? EXHIBITS[idx] : undefined;
+      const accent = exhibit?.color ?? '#749fa6';
+      trimTempColor.set(accent);
       trimInstanced.setColorAt(idx, trimTempColor);
-      return { label: `书廊 ${String(idx + 1).padStart(2, '0')}`, sublabel: 'AVAILABLE BAY · 空闲书架', accent: '#567c82' };
+      return exhibit
+        ? { label: exhibit.title, sublabel: exhibit.document ? '示例典藏 · 可阅读 PDF' : '示例典藏 · 展品', accent }
+        : { label: '预留书架', sublabel: '0 / 48 本馆藏 · 装饰陈列', accent };
     });
     paintNameplateAtlas(nameplateCtx, plateEntries);
     nameplateAtlas.needsUpdate = true;
@@ -1773,18 +1586,14 @@ export function createSanctuaryScene({ renderer }: { renderer: THREE.WebGLRender
       const deskEntry = deskAnchors[idx];
       if (!deskEntry) return;
       const bw = 0.24, bh = 0.042, bd = 0.33;
-      const coverMat = new THREE.MeshStandardMaterial({
-        map: makeFallbackCoverTexture(book.title, book.author, '#8be9df', SPINE_PALETTE[idx % SPINE_PALETTE.length]),
-        roughness: 0.45,
-        metalness: 0.08,
-      });
-      bookTextures.add(coverMat.map!);
-      loadCoverIntoMaterial(book.coverUrl, coverMat);
-      const spineMat = new THREE.MeshStandardMaterial({ color: SPINE_PALETTE[idx % SPINE_PALETTE.length], roughness: 0.55 });
-      const mats = [matPaper, spineMat, coverMat, spineMat, matPaper, matPaper];
-      const mesh = new THREE.Mesh(UNIT_BOX, mats);
+      const cover = makeDeskCover(book.title, book.author, SPINE_PALETTE[idx % SPINE_PALETTE.length]);
+      cover.anisotropy = textAnisotropy;
+      bookTextures.add(cover);
+      loadDeskCover(book.coverUrl, cover);
+      const coverMat = new THREE.MeshStandardMaterial({ map: cover, roughness: 0.50, metalness: 0.04 });
+      const mesh = new THREE.Mesh(deskBookGeometry, coverMat);
       mesh.scale.set(bw, bh, bd);
-      mesh.position.set(-0.34, 0.80, 0.08);
+      mesh.position.set(-0.455, 0.793, 0.095);
       mesh.rotation.y = 0.16;
       deskEntry.group.add(mesh);
 
@@ -1801,12 +1610,13 @@ export function createSanctuaryScene({ renderer }: { renderer: THREE.WebGLRender
         worldPos,
       } satisfies InteractableKind;
       interactableMeshes.push(mesh);
-      deskBooks.push({ slotId, mesh, baseY: 0.80, pullAmount: 0, book, worldPos, materials: [coverMat, spineMat] });
+      deskBooks.push({ slotId, mesh, baseY: mesh.position.y, pullAmount: 0, book, worldPos });
       bookSlotMap.set(book.id, { floor: 0, position: worldPos.clone(), label: `${deskEntry.spec.label} · 《${book.title}》` });
     });
 
-    // 6B. Place up to 720 upright volumes across 2F bays using 2 InstancedMeshes + 1 Spine Atlas
-    const tierHeights = [1.26, 1.78, 0.74, 0.22];
+    // 6B. The GLB deck surfaces sit 19 mm above their centers. Fill the four
+    // interactive levels in reach order, reserving the highest for display.
+    const tierHeights = [1.239, 1.759, 0.719, 0.199, 2.279];
     let globalIdx = 0;
     const shelfSpecs: Parameters<typeof buildInstancedShelfBooks>[0] = [];
 
@@ -1814,21 +1624,22 @@ export function createSanctuaryScene({ renderer }: { renderer: THREE.WebGLRender
       const anchor = shelfAnchors[shelfIdx];
       anchor.updateMatrixWorld(true);
       bay.books.forEach((book, localIdx) => {
-        const tier = Math.floor(localIdx / 12) % tierHeights.length;
+        const tier = Math.floor(localIdx / 12);
         const slotInTier = localIdx % 12;
         const subBay = slotInTier < 6 ? -1 : 1;
         const subPos = slotInTier % 6;
 
-        const thickness = THREE.MathUtils.clamp(0.036 + Math.log10(Math.max(10, book.pageCount)) * 0.013, 0.036, 0.068);
-        const height = 0.34 + (globalIdx % 3) * 0.024;
+        const thickness = THREE.MathUtils.clamp(0.094 + Math.log10(Math.max(10, book.pageCount)) * 0.015, 0.11, 0.14);
+        const height = 0.372 + (globalIdx % 3) * 0.011;
         const depth = 0.26;
         const bg = SPINE_PALETTE[globalIdx % SPINE_PALETTE.length];
         const accent = bay.accent;
         globalIdx += 1;
 
-        const localX = subBay * 0.62 + (subPos - 2.5) * 0.165;
-        const localY = tierHeights[tier] + height / 2 + 0.025;
-        const baseLocalZ = 0.16;
+        const groupSize = Math.min(6, bay.books.length - localIdx + subPos);
+        const localX = subBay * 0.62 + (subPos - (groupSize - 1) / 2) * 0.165;
+        const localY = tierHeights[tier] + height / 2;
+        const baseLocalZ = 0.12;
         const worldPos = new THREE.Vector3(localX, localY, baseLocalZ).applyMatrix4(anchor.matrixWorld);
         const slotId = `shelf-book-${book.id}`;
         const interactable: InteractableKind = {
@@ -1866,18 +1677,15 @@ export function createSanctuaryScene({ renderer }: { renderer: THREE.WebGLRender
       });
     });
 
-    // 6C. Curated exhibits fallback + muted decorative archive volumes so shelves feel like a real library
-    const decorativeColors = ['#263a47', '#483028', '#2a3e38', '#462e36', '#35384d', '#4d412d'];
-    const decorMatrices: THREE.Matrix4[] = [];
-    const decorColors: THREE.Color[] = [];
+    // 6C. Curated exhibits occupy the first eye-level compartment.
     if (books.length === 0) {
       EXHIBITS.forEach((exhibit, idx) => {
         const anchor = shelfAnchors[idx % shelfAnchors.length];
         anchor.updateMatrixWorld(true);
-        const thickness = 0.062, height = 0.38, depth = 0.27;
+        const thickness = 0.124, height = 0.39, depth = 0.26;
         const localX = -0.62;
-        const localY = 1.26 + height / 2 + 0.025;
-        const baseLocalZ = 0.18;
+        const localY = tierHeights[0] + height / 2;
+        const baseLocalZ = 0.12;
         const worldPos = new THREE.Vector3(localX, localY, baseLocalZ).applyMatrix4(anchor.matrixWorld);
         const slotId = `curated-${exhibit.id}`;
         const interactable: InteractableKind = {
@@ -1907,50 +1715,62 @@ export function createSanctuaryScene({ renderer }: { renderer: THREE.WebGLRender
         });
       });
     }
-    // Fill remaining open shelf bays with non-interactable decorative archive volumes
-    const occupiedBays = books.length > 0 ? bayAssignments.length : 0;
-    for (let sIdx = occupiedBays; sIdx < shelfAnchors.length; sIdx++) {
-      const anchor = shelfAnchors[sIdx];
-      anchor.updateMatrixWorld(true);
-      const startSlot = books.length === 0 && sIdx < EXHIBITS.length ? 3 : 0;
-      for (let slot = startSlot; slot < 36; slot++) {
-        if ((sIdx * 13 + slot * 7) % 5 === 0) continue; // natural reading gaps
-        const tier = Math.floor(slot / 12) % tierHeights.length;
-        const slotInTier = slot % 12;
-        const subBay = slotInTier < 6 ? -1 : 1;
-        const subPos = slotInTier % 6;
-        const thickness = 0.042 + ((sIdx + slot) % 3) * 0.009;
-        const height = 0.31 + ((sIdx * 3 + slot) % 4) * 0.022;
-        const depth = 0.25;
-        const localX = subBay * 0.62 + (subPos - 2.5) * 0.165;
-        const localY = tierHeights[tier] + height / 2 + 0.025;
-        bookPos.set(localX, localY, 0.15);
-        bookScale.set(thickness, height, depth);
-        bookLocalMat.compose(bookPos, bookQuat, bookScale);
-        decorMatrices.push(new THREE.Matrix4().multiplyMatrices(anchor.matrixWorld, bookLocalMat));
-        decorColors.push(new THREE.Color(decorativeColors[(sIdx + slot) % decorativeColors.length]));
+    // Recessed, untitled bindings only fill empty compartments. No dummy
+    // entry is added to bookSlotMap, the raycast targets or the bay counts.
+    const matrices: THREE.Matrix4[] = [];
+    const rects: number[] = [];
+    const standing = new THREE.Quaternion();
+    const horizontal = new THREE.Quaternion().setFromAxisAngle(new THREE.Vector3(0, 0, 1), -Math.PI / 2);
+    shelfAnchors.forEach((anchor, bay) => {
+      const occupied = bayAssignments[bay]?.books.length ?? (!books.length && EXHIBITS[bay] ? 1 : 0);
+      for (let tier = 0; tier < tierHeights.length; tier++) {
+        for (let half = 0; half < 2; half++) {
+          const firstSlot = tier * 12 + half * 6;
+          if (firstSlot < occupied) continue;
+          // Stable per compartment so returning from the reader never reshuffles the display.
+          let seed = 4873 + bay * 97 + firstSlot;
+          const random = () => {
+            seed = (Math.imul(seed, 1664525) + 1013904223) >>> 0;
+            return seed / 4294967296;
+          };
+          const place = (x: number, y: number, width: number, height: number, rotation: THREE.Quaternion) => {
+            bookPos.set(x, y, 0.035 + random() * 0.03);
+            bookScale.set(width, height, 0.235);
+            bookLocalMat.compose(bookPos, rotation, bookScale);
+            matrices.push(new THREE.Matrix4().multiplyMatrices(anchor.matrixWorld, bookLocalMat));
+            const start = Math.floor(random() * (archiveAtlas.uvRects.length / 4)) * 4;
+            rects.push(...archiveAtlas.uvRects.subarray(start, start + 4));
+          };
+          const left = half ? 0.06 : -1.14;
+          const deck = tierHeights[tier];
+          const stacked = (bay * 3 + tier + half * 2) % 5 < 2;
+          let cursor = left + random() * 0.075;
+          const end = left + (stacked ? 0.67 : 1.08);
+          while (cursor + 0.11 <= end) {
+            const w = 0.068 + random() * 0.042;
+            const h = 0.255 + random() * 0.098;
+            place(cursor + w / 2, deck + h / 2, w, h, standing);
+            cursor += w + 0.004 + random() * 0.009;
+          }
+          if (stacked) {
+            let y = deck;
+            const count = 3 + Math.floor(random() * 2);
+            for (let i = 0; i < count; i++) {
+              const w = 0.055 + random() * 0.023;
+              place(left + 0.87 + random() * 0.032, y + w / 2, w, 0.34 - i * 0.02, horizontal);
+              y += w;
+            }
+          }
+        }
       }
-    }
-    if (decorMatrices.length > 0) {
-      decorativeBooksMaterial = new THREE.MeshStandardMaterial({
-        color: '#ffffff',
-        roughness: 0.72,
-        metalness: 0.05,
-        bumpMap: maps.clothBump,
-        bumpScale: 0.014,
-      });
-      decorativeBooksInstanced = new THREE.InstancedMesh(UNIT_BOX, decorativeBooksMaterial, decorMatrices.length);
-      decorativeBooksInstanced.receiveShadow = true;
-      decorativeBooksInstanced.name = 'decorative-archive-books';
-      decorMatrices.forEach((m, i) => {
-        decorativeBooksInstanced!.setMatrixAt(i, m);
-        decorativeBooksInstanced!.setColorAt(i, decorColors[i]);
-      });
-      decorativeBooksInstanced.instanceMatrix.needsUpdate = true;
-      if (decorativeBooksInstanced.instanceColor) decorativeBooksInstanced.instanceColor.needsUpdate = true;
-      decorativeBooksInstanced.computeBoundingSphere();
-      scene.add(decorativeBooksInstanced);
-    }
+    });
+    const archive = new THREE.InstancedMesh(createVolumeGeometry(new Float32Array(rects)), archiveMaterial, matrices.length);
+    archive.receiveShadow = true;
+    archive.name = 'decorative-archive-books';
+    matrices.forEach((matrix, i) => archive.setMatrixAt(i, matrix));
+    archive.computeBoundingSphere();
+    decorativeBooksInstanced = archive;
+    scene.add(archive);
 
     buildInstancedShelfBooks(shelfSpecs);
     onAssetReady?.();
@@ -1967,11 +1787,11 @@ export function createSanctuaryScene({ renderer }: { renderer: THREE.WebGLRender
   const nearCandidates: THREE.Object3D[] = [];
 
   function pickInteractable(raycaster: THREE.Raycaster, origin: THREE.Vector3): InteractableKind | null {
-    const maxDistSq = (raycaster.far + 1.8) * (raycaster.far + 1.8);
+    const maxDistSq = (raycaster.far + 1.8) ** 2;
     nearCandidates.length = 0;
     for (const obj of interactableMeshes) {
       obj.getWorldPosition(nearWorldPos);
-      if (nearWorldPos.distanceToSquared(origin) <= maxDistSq) {
+      if (obj === astrolabeHit || nearWorldPos.distanceToSquared(origin) <= maxDistSq) {
         nearCandidates.push(obj);
       }
     }
@@ -2083,8 +1903,8 @@ export function createSanctuaryScene({ renderer }: { renderer: THREE.WebGLRender
     for (const item of deskBooks) {
       const isHovered = item.slotId === hoveredSlotId;
       const isTargeted = highlightedBookId !== null && item.book?.id === highlightedBookId;
-      const want = isHovered ? 1 : isTargeted ? 0.88 + 0.12 * Math.sin(time * 5.0) : 0;
-      if (isTargeted || Math.abs(item.pullAmount - want) > 0.005) {
+      const want = isHovered ? 1 : isTargeted ? 0.88 + (paused ? 0 : 0.12 * Math.sin(time * 5.0)) : 0;
+      if ((isTargeted && !paused) || Math.abs(item.pullAmount - want) > 0.005) {
         item.pullAmount += (want - item.pullAmount) * Math.min(1, dt * 12);
         item.mesh.position.y = item.baseY + item.pullAmount * 0.06;
         dirty = true;
@@ -2095,8 +1915,8 @@ export function createSanctuaryScene({ renderer }: { renderer: THREE.WebGLRender
     for (const item of shelfBooks) {
       const isHovered = item.slotId === hoveredSlotId;
       const isTargeted = highlightedBookId !== null && item.book?.id === highlightedBookId;
-      const want = isHovered ? 1 : isTargeted ? 0.88 + 0.12 * Math.sin(time * 5.0) : 0;
-      if (isTargeted || Math.abs(item.pullAmount - want) > 0.005) {
+      const want = isHovered ? 1 : isTargeted ? 0.88 + (paused ? 0 : 0.12 * Math.sin(time * 5.0)) : 0;
+      if ((isTargeted && !paused) || Math.abs(item.pullAmount - want) > 0.005) {
         item.pullAmount += (want - item.pullAmount) * Math.min(1, dt * 12);
         setShelfBookMatrix(item);
         dirtyChunks.add(item.chunkIndex);
@@ -2107,7 +1927,6 @@ export function createSanctuaryScene({ renderer }: { renderer: THREE.WebGLRender
       const chunk = shelfBookChunks[chunkIdx];
       if (!chunk) continue;
       chunk.bodyInstanced.instanceMatrix.needsUpdate = true;
-      chunk.spineInstanced.instanceMatrix.needsUpdate = true;
     }
 
     if (astrolabeBoost > 0.01 && dt > 0) {
@@ -2146,7 +1965,11 @@ export function createSanctuaryScene({ renderer }: { renderer: THREE.WebGLRender
     callElevator,
     setOnElevatorArrive(cb: () => void) { onElevatorArrive = cb; },
     setOnAssetReady(cb: () => void) { onAssetReady = cb; },
-    setHoveredSlot(slotId: string | null) { hoveredSlotId = slotId; },
+    setHoveredSlot(slotId: string | null) {
+      if (slotId === hoveredSlotId) return;
+      hoveredSlotId = slotId;
+      onAssetReady?.();
+    },
     setHighlightedBook(bookId: string | null) { highlightedBookId = bookId; },
     getShelfCapacity() { return shelfAnchors.length * 48; },
     populateLibraryBooks,

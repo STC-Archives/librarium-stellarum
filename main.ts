@@ -404,12 +404,22 @@ function start() {
     }
   }
 
+  let catalogRequest = 0;
   async function syncPersonalBooks(preloaded?: Promise<BookPage | null>) {
     try {
+      const request = ++catalogRequest;
       const page = preloaded ? await preloaded : await libraryClient.books({ published: 'true', page: 1, pageSize: 720 });
-      if (!page) return;
+      if (!page || request !== catalogRequest) return;
+      // Closing the library or reader often returns an identical catalog. Keep
+      // the current GPU atlases and meshes in that case.
+      const unchanged = page.items.length === libraryBooksCache.length && page.items.every((book, i) => {
+        const old = libraryBooksCache[i];
+        return old.id === book.id && old.versionId === book.versionId && old.updatedAt === book.updatedAt
+          && old.readingPage === book.readingPage && old.annotationCount === book.annotationCount;
+      });
       libraryBooksCache = page.items;
       syncContinueReadingUi(page.items);
+      if (unchanged) return;
       world.populateLibraryBooks(page.items);
       invalidate();
     } catch {
@@ -810,6 +820,7 @@ function start() {
     fps.dispose();
     wayfinder.dispose();
     sfx.dispose();
+    ++catalogRequest;
     loop?.dispose();
     post.dispose();
     world.dispose();
