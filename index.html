@@ -75,10 +75,12 @@
         <div class="hud-drawer-section">
           <p class="eyebrow">GRAPHICS & HUD / 画质与界面</p>
           <div class="hud-quality-row" role="group" aria-label="3D 渲染画质预设">
+            <button type="button" data-quality="ultra" aria-pressed="false">超清</button>
             <button type="button" data-quality="high" aria-pressed="false">高画质</button>
             <button type="button" data-quality="balanced" aria-pressed="true">均衡</button>
             <button type="button" data-quality="performance" aria-pressed="false">流畅节能</button>
           </div>
+          <output id="scene-resolution" aria-label="场景渲染分辨率"></output>
           <div class="hud-floor-grid" style="margin-top:7px;">
             <button id="radar-toggle" type="button" aria-pressed="true">平面雷达：开 (M)</button>
             <button id="perf-toggle" type="button" aria-pressed="false">性能监测：关 (P)</button>

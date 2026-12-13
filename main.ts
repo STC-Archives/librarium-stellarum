@@ -2,6 +2,7 @@ import * as THREE from 'three';
 import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
 import { createSanctuaryScene, type AmbiencePreset, type InteractableKind } from './sanctuary-scene';
 import { createFpsController } from './fps-controller';
+import { galleryFov, initialQuality, QUALITY_LABELS, scenePixelRatio, type QualityPreset } from './render-quality';
 import { createPostStack } from './rigs/post-stack';
 import { createRenderLoop, type RenderLoop } from './render-loop';
 import { createWayfinder } from './wayfinder';
@@ -36,14 +37,9 @@ function start() {
   const reducedMotion = matchMedia('(prefers-reduced-motion: reduce)');
   const libraryClient = new LibraryClient();
 
-  type QualityPreset = 'high' | 'balanced' | 'performance';
-  let quality: QualityPreset = (() => {
-    try {
-      const saved = localStorage.getItem('stellar-library:quality');
-      if (saved === 'high' || saved === 'balanced' || saved === 'performance') return saved;
-    } catch {}
-    return 'balanced';
-  })();
+  let savedQuality = null;
+  try { savedQuality = localStorage.getItem('stellar-library:quality'); } catch {}
+  let quality = initialQuality(savedQuality, matchMedia('(pointer: coarse)').matches);
 
   // Start fetching personal books immediately in parallel with WebGL & BVH initialization
   const initialBooksPromise = libraryClient.books({ published: 'true', page: 1, pageSize: 720 }).catch(() => null);
@@ -51,10 +47,15 @@ function start() {
   const renderer = new THREE.WebGLRenderer({ canvas, antialias: false, powerPreference: 'high-performance' });
   renderer.outputColorSpace = THREE.SRGBColorSpace;
   renderer.toneMapping = THREE.AgXToneMapping;
-  renderer.toneMappingExposure = 1.06;
+  renderer.toneMappingExposure = 1;
   renderer.shadowMap.enabled = quality !== 'performance';
   renderer.shadowMap.type = THREE.PCFSoftShadowMap;
-  renderer.setPixelRatio(Math.min(devicePixelRatio, quality === 'high' ? 2 : quality === 'balanced' ? 1.5 : 1));
+  const gl = renderer.getContext() as WebGL2RenderingContext;
+  const maxDimension = Math.min(renderer.capabilities.maxTextureSize, gl.getParameter(gl.MAX_RENDERBUFFER_SIZE));
+  const hdr = renderer.extensions.has('EXT_color_buffer_float') || renderer.extensions.has('EXT_color_buffer_half_float');
+  const sampleCounts: Int32Array = gl.getInternalformatParameter(gl.RENDERBUFFER, hdr ? gl.RGBA16F : gl.RGBA8, gl.SAMPLES);
+  const samples = Math.max(0, ...Array.from(sampleCounts).filter(n => n <= 4));
+  const resolutionLabel = $('#scene-resolution');
 
   const camera = new THREE.PerspectiveCamera(62, 1, 0.08, 450);
   // Dummy OrbitControls kept disabled during FPS roaming, handed only to the 3D PDF reader snapshot contract.
@@ -65,14 +66,15 @@ function start() {
   world.setShadowsEnabled(quality !== 'performance');
   const wayfinder = createWayfinder(world.scene);
   const sfx = createSpatialAudio();
-  const buildPostStack = (preset: QualityPreset) => createPostStack({
+  const buildPostStack = (preset: QualityPreset) => preset === 'performance' ? null : createPostStack({
     renderer,
     scene: world.scene,
     camera,
-    multisampling: preset === 'high' ? 4 : 0,
-    bloom: { threshold: 1.55, strength: 0.18, radius: 0.30, resolutionScale: preset === 'high' ? 0.75 : 0.5 },
-    vignette: 0.16,
-    toneMapping: { mode: 'AgX', exposure: 1.06 },
+    hdr,
+    multisampling: preset === 'balanced' ? 0 : samples,
+    bloom: hdr ? { threshold: 1.5, strength: 0.21, radius: 0.5, levels: 5 } : undefined,
+    vignette: 0.32,
+    toneMapping: { mode: 'ACESFilmic', exposure: 1 },
   });
   let post = buildPostStack(quality);
   let lastFrameDraws = 0;
@@ -170,28 +172,40 @@ function start() {
     },
     onStandUp: () => {
       seatHud.hidden = true;
-      if (camera.fov !== 62 && !reader?.active && !epubReader?.reading3d) {
-        camera.fov = 62;
+      if (camera.fov !== galleryFov(camera.aspect) && !reader?.active && !epubReader?.reading3d) {
+        camera.fov = galleryFov(camera.aspect);
         camera.updateProjectionMatrix();
       }
       sfx.playSoftClick();
     },
   });
 
-  function syncPixelRatio() {
-    const cap = quality === 'high' ? 2 : quality === 'balanced' ? 1.5 : 1;
-    const ratio = epubReader?.reading3d ? Math.min(devicePixelRatio || 1, 3) : Math.min(devicePixelRatio || 1, cap);
-    if (renderer.getPixelRatio() !== ratio) renderer.setPixelRatio(ratio);
-  }
-
   function resize() {
     const { width, height } = viewport.getBoundingClientRect();
     if (!width || !height) return;
-    syncPixelRatio();
-    renderer.setSize(width, height, false);
-    post.setSize(width, height);
+    const reading = reader?.active || epubReader?.reading3d;
+    const ratio = reading
+      ? Math.min(devicePixelRatio || 1, epubReader?.reading3d ? 3 : 2)
+      : scenePixelRatio(quality, width, height, devicePixelRatio, maxDimension);
+    // Three floors both products. Fractional CSS sizes can leave the buffer
+    // one pixel short and force the browser to resample an otherwise native frame.
+    const pixelsX = Math.round(width * ratio), pixelsY = Math.round(height * ratio);
+    const logicalWidth = (pixelsX + 1e-6) / ratio;
+    const logicalHeight = (pixelsY + 1e-6) / ratio;
+    if (canvas.width !== pixelsX || canvas.height !== pixelsY || renderer.getPixelRatio() !== ratio) {
+      renderer.setDrawingBufferSize(logicalWidth, logicalHeight, ratio);
+    }
+    if (!reading) {
+      post?.setSize(logicalWidth, logicalHeight);
+      const aa = post?.composer.multisampling ?? 0;
+      resolutionLabel.textContent = [
+        canvas.width + ' × ' + canvas.height,
+        aa ? aa + '× MSAA' : '',
+        ratio > devicePixelRatio + .01 ? '超采样' : '',
+      ].filter(Boolean).join(' · ');
+    }
     camera.aspect = width / height;
-    camera.fov = (reader?.active || epubReader?.reading3d) ? 43 : 62;
+    camera.fov = (reader?.active || epubReader?.reading3d) ? 43 : galleryFov(camera.aspect);
     camera.updateProjectionMatrix();
     reader?.resize();
     epubReader?.resize();
@@ -205,7 +219,7 @@ function start() {
       controls: readerControls,
       invalidate,
       onClose: () => {
-        camera.fov = 62;
+        camera.fov = galleryFov(camera.aspect);
         camera.updateProjectionMatrix();
         resize();
         void syncPersonalBooks();
@@ -219,13 +233,13 @@ function start() {
       camera,
       invalidate,
       onViewModeChange: mode => {
-        camera.fov = mode === '3d' ? 43 : 62;
+        camera.fov = mode === '3d' ? 43 : galleryFov(camera.aspect);
         camera.updateProjectionMatrix();
         loop?.setActive(!document.hidden && (mode === '3d' || !epubReader?.active));
         resize();
       },
       onClose: () => {
-        camera.fov = 62;
+        camera.fov = galleryFov(camera.aspect);
         camera.updateProjectionMatrix();
         loop?.setActive(!document.hidden);
         resize();
@@ -460,26 +474,44 @@ function start() {
 
   // Graphics quality switcher (live DPR, shadows & postprocessing toggle)
   const qualityButtons = [...document.querySelectorAll<HTMLButtonElement>('[data-quality]')];
-  function setQuality(next: QualityPreset) {
-    const prev = quality;
-    quality = next;
-    try { localStorage.setItem('stellar-library:quality', next); } catch {}
-    const shadowsOn = next !== 'performance';
-    renderer.shadowMap.enabled = shadowsOn;
-    world.setShadowsEnabled(shadowsOn);
-    if ((prev === 'high') !== (next === 'high')) {
-      post.dispose();
-      post = buildPostStack(next);
+  let qualityFrame: number | null = null;
+  function syncQualityButtons() {
+    qualityButtons.forEach((btn, index) => {
+      const selected = btn.dataset.quality === quality;
+      btn.setAttribute('aria-pressed', String(selected));
+      if (selected) btn.parentElement!.style.setProperty('--selected', String(index));
+    });
+  }
+
+  function applyQuality() {
+    qualityFrame = null;
+    const shadowsOn = quality !== 'performance';
+    if (renderer.shadowMap.enabled !== shadowsOn) {
+      renderer.shadowMap.enabled = shadowsOn;
+      world.setShadowsEnabled(shadowsOn);
     }
-    for (const btn of qualityButtons) {
-      btn.setAttribute('aria-pressed', String(btn.dataset.quality === next));
+    if (!shadowsOn) {
+      post?.dispose();
+      post = null;
+    } else if (!post) {
+      post = buildPostStack(quality);
+    } else {
+      // Reuse shaders and the bloom chain. Only reallocate targets if samples or size change.
+      post.composer.multisampling = quality === 'balanced' ? 0 : samples;
     }
     resize();
-    const label = next === 'high' ? '高画质' : next === 'balanced' ? '均衡' : '流畅节能';
-    announce(`渲染画质已切换为：${label}`);
   }
+
+  function setQuality(next: QualityPreset) {
+    if (quality === next) return;
+    quality = next;
+    syncQualityButtons();
+    try { localStorage.setItem('stellar-library:quality', next); } catch {}
+    if (qualityFrame === null) qualityFrame = requestAnimationFrame(applyQuality);
+    announce('渲染画质已切换为' + QUALITY_LABELS[next]);
+  }
+  syncQualityButtons();
   for (const btn of qualityButtons) {
-    btn.setAttribute('aria-pressed', String(btn.dataset.quality === quality));
     btn.addEventListener('click', () => setQuality(btn.dataset.quality as QualityPreset));
   }
 
@@ -561,8 +593,9 @@ function start() {
       { id: 'amb-hearth', group: '氛围', title: '氛围预设：暖炉（2700K 琥珀书房）', subtitle: '温润黄铜与胡桃木暖色漫反射', keywords: 'lighting warm hearth 暖炉 暖白', run: () => setAmbiencePreset('hearth') },
       { id: 'amb-cosmos', group: '氛围', title: '氛围预设：深空（静谧观星舱）', subtitle: '压暗环境漫射，凸显穹顶星海与局部台灯', keywords: 'lighting cosmos dark space 深空', run: () => setAmbiencePreset('cosmos') },
       { id: 'q-perf', group: '画质', title: '画质：切换为流畅节能模式', subtitle: '关闭后处理与阴影，最大化帧率', keywords: 'quality performance fps fast', run: () => setQuality('performance') },
-      { id: 'q-bal', group: '画质', title: '画质：切换为均衡模式', subtitle: '平衡泛光、实时阴影与响应速度', keywords: 'quality balanced default', run: () => setQuality('balanced') },
-      { id: 'q-high', group: '画质', title: '画质：切换为高画质模式', subtitle: '4x MSAA 与高倍率像素渲染', keywords: 'quality high ultra', run: () => setQuality('high') },
+      { id: 'q-bal', group: '画质', title: '画质：切换为均衡模式', subtitle: '保留泛光与静态阴影，关闭多重采样', keywords: 'quality balanced default', run: () => setQuality('balanced') },
+      { id: 'q-ultra', group: '画质', title: '画质：切换为超清模式', subtitle: '超采样与多重采样抗锯齿，适合高性能显卡', keywords: 'quality ultra supersampling', run: () => setQuality('ultra') },
+      { id: 'q-high', group: '画质', title: '画质：切换为高画质模式', subtitle: '优先原生分辨率，最高 4× MSAA', keywords: 'quality high', run: () => setQuality('high') },
       { id: 'radar', group: '界面', title: radar.visible ? '隐藏楼层平面雷达' : '显示楼层平面雷达', subtitle: '右下角建筑平面与朝向指示 (M)', keywords: 'radar minimap map', run: () => setRadarVisible(!radar.visible) },
       { id: 'perf', group: '监测', title: perfHudVisible ? '关闭实时性能监测' : '开启实时性能监测', subtitle: '显示 FPS / Draw Calls / Triangles (P)', keywords: 'perf stats fps telemetry', run: () => setPerfHudVisible(!perfHudVisible) },
       { id: 'keys', group: '帮助', title: '查看快捷键指南', subtitle: '漫游、电梯与双阅读器按键速查 (?)', keywords: 'help shortcuts keys', run: () => { if (!shortcutsDialog.open) shortcutsDialog.showModal(); } },
@@ -733,6 +766,8 @@ function start() {
       geometries: renderer.info.memory.geometries,
       quality,
       telescopeBlend: fps.telescopeBlend,
+      resolution: [canvas.width, canvas.height],
+      samples: post?.composer.multisampling ?? 0,
     }),
     teleport: (x, y, z, yaw, pitch) => { fps.teleportTo(x, y, z, yaw, pitch); invalidate(); },
     callElevator: floor => { world.callElevator(floor); invalidate(); },
@@ -759,7 +794,7 @@ function start() {
         // field of view for the full rings on narrow phones.
         const gaze = fps.telescopeBlend;
         const field = Math.max(34, THREE.MathUtils.radToDeg(2 * Math.atan(0.34 / camera.aspect)));
-        const fov = THREE.MathUtils.lerp(62, field, gaze);
+        const fov = THREE.MathUtils.lerp(galleryFov(camera.aspect), field, gaze);
         if (camera.fov !== fov) {
           camera.fov = fov;
           camera.updateProjectionMatrix();
@@ -769,7 +804,7 @@ function start() {
         else world.prepareView(camera);
         renderer.info.autoReset = false;
         renderer.info.reset();
-        if (quality === 'performance') {
+        if (!post) {
           renderer.toneMapping = THREE.ACESFilmicToneMapping;
           renderer.render(world.scene, camera);
         } else {
@@ -818,6 +853,17 @@ function start() {
     },
   });
 
+  // Moving a window between displays can change DPR without resizing the CSS viewport.
+  let pixelRatioQuery: MediaQueryList;
+  function watchPixelRatio() {
+    pixelRatioQuery = matchMedia('(resolution: ' + devicePixelRatio + 'dppx)');
+    pixelRatioQuery.addEventListener('change', onPixelRatioChanged, { once: true });
+  }
+  function onPixelRatioChanged() {
+    watchPixelRatio();
+    resize();
+  }
+  watchPixelRatio();
   const observer = new ResizeObserver(resize);
   observer.observe(viewport);
   document.addEventListener('visibilitychange', () => {
@@ -830,6 +876,8 @@ function start() {
   addEventListener('pagehide', event => {
     if (event.persisted) { loop?.setActive(false); return; }
     observer.disconnect();
+    if (qualityFrame !== null) cancelAnimationFrame(qualityFrame);
+    pixelRatioQuery.removeEventListener('change', onPixelRatioChanged);
     reader?.dispose();
     epubReader?.dispose();
     fps.dispose();
@@ -837,7 +885,7 @@ function start() {
     sfx.dispose();
     ++catalogRequest;
     loop?.dispose();
-    post.dispose();
+    post?.dispose();
     world.dispose();
     renderer.dispose();
   });

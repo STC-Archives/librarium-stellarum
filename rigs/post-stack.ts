@@ -12,7 +12,7 @@
 // whose `toneMappingExposure` uniform the renderer sets on every material it refreshes. Set it
 // before the first render; dispose() restores both values. Note: an SRGB scene.background is
 // toneMapped=false on the canvas path, but it IS tone mapped here, so the sky reads a shade deeper.
-import { HalfFloatType, NoToneMapping, type Camera, type Scene, type WebGLRenderer } from 'three';
+import { HalfFloatType, UnsignedByteType, NoToneMapping, type Camera, type Scene, type WebGLRenderer } from 'three';
 import {
   BloomEffect, DepthOfFieldEffect, EffectComposer, EffectPass, RenderPass, ToneMappingEffect,
   ToneMappingMode, VignetteEffect, type Effect
@@ -23,15 +23,17 @@ const TONE_MAPPING_MODES = { ACESFilmic: ToneMappingMode.ACES_FILMIC, AgX: ToneM
 export type PostStackOptions = {
   renderer: WebGLRenderer; scene: Scene; camera: Camera;
   multisampling?: number;
-  bloom?: { threshold: number; strength: number; radius: number; resolutionScale?: number };
+  hdr?: boolean;
+  bloom?: { threshold: number; strength: number; radius: number; levels?: number };
   /** Darkness 0..1; 0 disables the effect. */
   vignette?: number;
   dof?: { focusDistance: number; focusRange: number; bokehScale?: number } | null;
   toneMapping?: { mode: keyof typeof TONE_MAPPING_MODES; exposure: number } | null;
 };
 
-export function createPostStack({ renderer, scene, camera, multisampling = 0, bloom, vignette = 0, dof = null, toneMapping = null }: PostStackOptions) {
-  const composer = new EffectComposer(renderer, { frameBufferType: HalfFloatType, multisampling });
+export function createPostStack({ renderer, scene, camera, multisampling = 0, hdr = true, bloom, vignette = 0, dof = null, toneMapping = null }: PostStackOptions) {
+  const autoClear = renderer.autoClear;
+  const composer = new EffectComposer(renderer, { frameBufferType: hdr ? HalfFloatType : UnsignedByteType, multisampling });
   composer.addPass(new RenderPass(scene, camera));
   const effects: { bloom?: BloomEffect; vignette?: VignetteEffect; dof?: DepthOfFieldEffect; toneMapping?: ToneMappingEffect } = {};
   if (bloom) {
@@ -41,7 +43,7 @@ export function createPostStack({ renderer, scene, camera, multisampling = 0, bl
       intensity: bloom.strength,
       radius: bloom.radius,
       mipmapBlur: true,
-      resolutionScale: bloom.resolutionScale ?? 0.5,
+      levels: bloom.levels ?? 6,
     });
   }
   if (vignette > 0) effects.vignette = new VignetteEffect({ offset: 0.35, darkness: vignette });
@@ -73,8 +75,8 @@ export function createPostStack({ renderer, scene, camera, multisampling = 0, bl
     setSize(width: number, height: number) { composer.setSize(width, height); },
     dispose() {
       renderer.toneMapping = previous.toneMapping; renderer.toneMappingExposure = previous.exposure;
-      for (const effect of list) effect.dispose();
-      composer.dispose();
+      renderer.autoClear = autoClear;
+      composer.dispose(); // EffectPass owns and disposes its effects.
     }
   };
 }

@@ -11,5 +11,5 @@
     "isolatedModules": true,
     "allowImportingTsExtensions": true
   },
-  "include": ["*.ts", "rigs/*.ts", "tests/render-loop.test.ts", "tests/static-instances.test.ts", "tests/fps-controller.test.ts"]
+  "include": ["*.ts", "rigs/*.ts", "tests/render-loop.test.ts", "tests/static-instances.test.ts", "tests/fps-controller.test.ts", "tests/render-quality.test.ts"]
 }

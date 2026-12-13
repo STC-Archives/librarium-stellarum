@@ -269,6 +269,11 @@ def main() -> None:
 
                 page.click('#hud-menu-toggle')
                 check(page.locator('#hud-drawer').is_visible(), 'HUD floor & settings drawer opens')
+                page.screenshot(path=str(OUT / 'sanctuary-settings.png'))
+                page.click('[data-quality="ultra"]')
+                page.wait_for_function('window.__sanctuary.getState().resolution[0] > innerWidth')
+                check(page.locator('[data-quality="ultra"]').get_attribute('aria-pressed') == 'true',
+                      'Ultra preset supersamples the standard 1x viewport')
                 page.click('[data-quality="performance"]')
                 check(page.evaluate('window.__sanctuary.getState().quality') == 'performance', 'Graphics quality switches to performance mode')
                 page.click('[data-quality="balanced"]')

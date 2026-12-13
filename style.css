@@ -223,7 +223,7 @@ button:focus-visible, a:focus-visible, canvas:focus-visible, select:focus-visibl
 }
 .hud-quality-row {
   display: grid;
-  grid-template-columns: repeat(3, minmax(0, 1fr));
+  grid-template-columns: repeat(4, minmax(0, 1fr));
   gap: 6px;
 }
 .hud-quality-row button {
